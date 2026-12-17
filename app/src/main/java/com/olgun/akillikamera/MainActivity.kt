@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.media.MediaMetadataRetriever
 import android.speech.tts.TextToSpeech
 import android.view.*
@@ -19,12 +20,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
-import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import java.io.File
-import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,11 +42,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var summary: TextView
     private lateinit var details: TextView
     private lateinit var scroll: ScrollView
-    private lateinit var speech: TextToSpeech
+    private var speech: TextToSpeech? = null
+    private var initializingSpeech = false
     private var speechReady = false
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
-    private var detector: ObjectDetector? = null // worker thread only
+    private var detector: FrameDetector? = null // worker thread only
     private val counter = CrossingCounter() // worker thread only
     @Volatile private var generation = 0
     @Volatile private var live = false
@@ -90,15 +87,7 @@ class MainActivity : ComponentActivity() {
         window.statusBarColor = bg; window.navigationBarColor = bg
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         buildUi()
-        speech = TextToSpeech(this) { code ->
-            if (code == TextToSpeech.SUCCESS) {
-                val voice = speech.voices?.firstOrNull { it.locale.language=="tr" && !it.isNetworkConnectionRequired }
-                speechReady = voice != null
-                if (voice != null) speech.voice = voice
-            }
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) startCamera()
-        else cameraPermission.launch(Manifest.permission.CAMERA)
+        status.text = "Hazır • Başlamak için Kamera, Fotoğraf veya Video seçin"
     }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
     private fun text(value: String, size: Int = 15, color: Int=ink, bold: Boolean=false) = TextView(this).apply {
@@ -141,7 +130,8 @@ class MainActivity : ComponentActivity() {
         val modes = Spinner(this)
         modes.adapter = ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,listOf("Nesne tanıma", "Küçük nesne sayma", "Hareket / geçiş sayacı"))
         panel.addView(modes,LinearLayout.LayoutParams(-1,dp(48)))
-        modes.onItemSelectedListener = object: AdapterView.OnItemSelectedListener {
+        // Listener can run during initial layout. Initialize all referenced views first.
+        val modeListener = object: AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?,view: View?,position: Int,id: Long) {
                 if(mode != position) {
@@ -170,8 +160,9 @@ class MainActivity : ComponentActivity() {
         panel.addView(buttons("Geçmiş" to { showHistory() },"Excel / CSV" to { exportHistory() },"Model" to { modelMenu() }))
         panel.addView(text("Çevrimdışı • Görüntüler telefonda işlenir",11,muted))
         root.addView(text("Muhammed Yusuf OLGUN",11,muted).apply { gravity=Gravity.CENTER })
-        setContentView(root)
         layoutBody()
+        modes.onItemSelectedListener = modeListener
+        setContentView(root)
     }
     private fun layoutBody() {
         body.removeAllViews()
@@ -199,7 +190,9 @@ class MainActivity : ComponentActivity() {
         val token=generation
         currentSource="Kamera"; live=true
         status.text="Kamera açılıyor…"
-        val future=ProcessCameraProvider.getInstance(this)
+        val future=try { ProcessCameraProvider.getInstance(this) } catch(e: Exception) {
+            live=false; reportError(e); return
+        } catch(e: LinkageError) { live=false; reportError(e); return }
         future.addListener({
             if(token!=generation || !live || isDestroyed) return@addListener
             try {
@@ -220,29 +213,20 @@ class MainActivity : ComponentActivity() {
                             if(bm!==raw) raw.recycle()
                             processFrame(bm,frameToken,SystemClock.elapsedRealtime(),true)
                         }
-                    } catch(e: Exception) { reportError(e) } finally { proxy.close() }
+                    } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) } finally { proxy.close() }
                 }
                 p.unbindAll(); p.bindToLifecycle(this,selector,a); analysis=a
                 status.text="Canlı kamera • Çevrimdışı"
-            } catch(e: Exception) { live=false; status.text="Kamera açılamadı: ${e.message}" }
+            } catch(e: Exception) { live=false; reportError(e) } catch(e: LinkageError) { live=false; reportError(e) }
         },ContextCompat.getMainExecutor(this))
     }
     private fun stopSource() {
-        live=false; generation++; analysis?.clearAnalyzer(); provider?.unbindAll(); analysis=null
-        worker.execute { counter.discardTracks() }
+        live=false; generation++
+        try { analysis?.clearAnalyzer(); provider?.unbindAll() } catch(e: Exception) { Log.w("AkilliKamera", "Kamera durdurma", e) }
+        analysis=null
+        if (!worker.isShutdown) worker.execute { counter.discardTracks() }
     }
-    private fun createDetector(custom: File?=null): ObjectDetector {
-        val base=BaseOptions.builder()
-        if(custom!=null) {
-            val bytes=custom.readBytes()
-            val buffer=ByteBuffer.allocateDirect(bytes.size).order(java.nio.ByteOrder.nativeOrder())
-            buffer.put(bytes).rewind()
-            base.setModelAssetBuffer(buffer)
-        } else base.setModelAssetPath("efficientdet_lite0.tflite")
-        val options=ObjectDetector.ObjectDetectorOptions.builder().setBaseOptions(base.build())
-            .setRunningMode(RunningMode.IMAGE).setScoreThreshold(.15f).setMaxResults(100).build()
-        return ObjectDetector.createFromOptions(this,options)
-    }
+    private fun createDetector(custom: File?=null): FrameDetector = FrameDetector.create(this, custom)
     private fun processFrame(bitmap: Bitmap,token: Int,time: Long,track: Boolean) {
         if(token!=generation || isDestroyed) return
         val m=mode
@@ -256,21 +240,12 @@ class MainActivity : ComponentActivity() {
             list
         } else {
             val d=detector ?: createDetector(modelFile.takeIf { it.exists() }).also { detector=it }
-            val input=BitmapImageBuilder(bitmap).build()
-            try {
-                d.detect(input).detections().mapNotNull { detection ->
-                    val c=detection.categories().firstOrNull() ?: return@mapNotNull null
-                    if(c.score()<confidence) return@mapNotNull null
-                    val b=detection.boundingBox()
-                    val rawName=c.categoryName().ifBlank { "Sınıf ${c.index()}" }
-                    Finding(TurkishLabels.translate(rawName),c.score(),(b.left/bitmap.width).coerceIn(0f,1f),(b.top/bitmap.height).coerceIn(0f,1f),(b.right/bitmap.width).coerceIn(0f,1f),(b.bottom/bitmap.height).coerceIn(0f,1f))
-                }
-            } finally { input.close() }
+            d.find(bitmap, confidence)
         }
         if(token!=generation) return
         val pass=if(m==2 && track) counter.update(found,time,line) else counter.snapshot()
         runOnUiThread {
-            if(token==generation && !isDestroyed) {
+            if(token==generation && !isDestroyed && !bitmap.isRecycled) {
                 lastFrame=bitmap; findings=found; passages=pass
                 surface.setFrame(bitmap,found,m==2,line); refresh()
                 if(speakAuto && live) speak(false)
@@ -308,7 +283,7 @@ class MainActivity : ComponentActivity() {
                 }
                 processFrame(bitmap,token,0,false)
                 runOnUiThread { if(token==generation) status.text="Fotoğraf analizi • Tamamlandı" }
-            } catch(e: Exception) { reportError(e) }
+            } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) }
         }
     }
     private fun analyzeVideo(uri: Uri) {
@@ -332,7 +307,7 @@ class MainActivity : ComponentActivity() {
                     ms+=200
                 }
                 runOnUiThread { if(token==generation) status.text="Video analizi • Tamamlandı (0,2 sn örnekleme)" }
-            } catch(e: Exception) { reportError(e) } finally { retriever.release() }
+            } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) } finally { retriever.release() }
         }
     }
     private fun settings() {
@@ -375,16 +350,48 @@ class MainActivity : ComponentActivity() {
                 try { check(tmp.renameTo(modelFile)) {"Model kaydedilemedi"} } catch(e: Exception) { candidate.close(); throw e }
                 detector?.close(); detector=candidate
                 runOnUiThread { toast("Özel model etkin"); startCamera() }
-            } catch(e: Exception) { reportError(e) } finally { tmp.delete() }
+            } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) } finally { tmp.delete() }
         }
     }
     private fun speak(manual: Boolean) {
+        if (speech == null) {
+            if (initializingSpeech) return
+            initializingSpeech = true
+            try {
+                // OnInit may be invoked before the constructor returns. Queue on the view.
+                speech = TextToSpeech(applicationContext) { code ->
+                    root.post {
+                        initializingSpeech = false
+                        if (isDestroyed) return@post
+                        try {
+                            val engine = speech
+                            val voice = if (code == TextToSpeech.SUCCESS) engine?.voices?.firstOrNull {
+                                it.locale.language=="tr" && !it.isNetworkConnectionRequired
+                            } else null
+                            speechReady = voice != null
+                            if (voice != null) engine?.voice = voice
+                            if (speechReady) speak(manual)
+                            else if (manual) toast("Türkçe çevrimdışı ses bulunamadı. Telefonun sesli okuma ayarlarını kontrol edin.")
+                        } catch (e: Exception) {
+                            speechReady = false
+                            Log.w("AkilliKamera", "Ses motoru hazırlama", e)
+                            if (manual) toast("Ses motoru açılamadı")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                initializingSpeech = false
+                if (manual) toast("Ses motoru açılamadı")
+            }
+            return
+        }
         if(!speechReady) { if(manual) toast("Türkçe çevrimdışı TTS sesi bulunamadı. Telefonun sesli okuma ayarlarından yükleyin."); return }
         val message=if(mode==2) "Toplam geçiş ${passages.values.sumOf{it.forward+it.backward}}. "+passages.entries.joinToString{(n,p)->"$n, sağa ${p.forward}, sola ${p.backward}"} else
             if(findings.isEmpty()) "Nesne bulunamadı" else findings.groupingBy{it.name}.eachCount().entries.joinToString{(n,count)->"$count adet $n"}
         val now=SystemClock.elapsedRealtime()
         if(manual || (message!=lastSpoken && now-lastSpeakTime>4000)) {
-            speech.speak(message,TextToSpeech.QUEUE_FLUSH,null,"sayim"); lastSpoken=message; lastSpeakTime=now
+            try { speech?.speak(message,TextToSpeech.QUEUE_FLUSH,null,"sayim"); lastSpoken=message; lastSpeakTime=now }
+            catch (e: Exception) { Log.w("AkilliKamera","Sesli okuma",e); if(manual) toast("Sesli okuma başarısız") }
         }
     }
     private fun csvQuote(value: String): String {
@@ -415,10 +422,17 @@ class MainActivity : ComponentActivity() {
         }.show()
     }
     private fun toast(s: String) { Toast.makeText(this,s,Toast.LENGTH_SHORT).show() }
-    private fun reportError(e: Exception) { runOnUiThread { if(!isDestroyed) { status.text="Analiz hatası: ${e.message?.take(160)}"; if(live) stopSource() } } }
+    private fun reportError(e: Throwable) {
+        Log.e("AkilliKamera", "Kamera veya model hatası", e)
+        runOnUiThread { if(!isDestroyed) {
+            if(live) stopSource()
+            status.text="Analiz hatası: ${e.javaClass.simpleName} • ${e.message?.take(100).orEmpty()}"
+        } }
+    }
     override fun onDestroy() {
         stopSource(); worker.execute { detector?.close(); detector=null }; worker.shutdown()
-        speech.stop(); speech.shutdown(); super.onDestroy()
+        try { speech?.stop(); speech?.shutdown() } catch(e: Exception) { Log.w("AkilliKamera","Ses motoru kapatma",e) }
+        speech=null; super.onDestroy()
     }
     inner class FrameView(context: Context): View(context) {
         private var frame: Bitmap?=null
@@ -427,11 +441,11 @@ class MainActivity : ComponentActivity() {
         private var position=.5f
         private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
         private val dest=RectF()
-        fun setFrame(b: Bitmap?, f: List<Finding>, cross: Boolean,l: Float){frame=b; boxes=f; crossing=cross; position=l; invalidate()}
+        fun setFrame(b: Bitmap?, f: List<Finding>, cross: Boolean,l: Float){frame=b?.takeUnless { it.isRecycled }; boxes=f; crossing=cross; position=l; invalidate()}
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val bitmap=frame
-            if(bitmap==null) {
+            if(bitmap==null || bitmap.isRecycled) {
                 paint.color=Color.WHITE; paint.textSize=dp(14).toFloat(); paint.style=Paint.Style.FILL; paint.textAlign=Paint.Align.CENTER
                 canvas.drawText("Kamera / fotoğraf / video",width/2f,height/2f,paint); paint.textAlign=Paint.Align.LEFT
                 return

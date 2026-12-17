@@ -19,3 +19,6 @@ Model URL: https://storage.googleapis.com/mediapipe-models/object_detector/effic
 ## Derleme
 Java 17, Gradle 8.9, Android SDK 35. Yerel: `gradle testDebugUnitTest assembleDebug`. GitHub Actions, ana dal güncellemesinde veya manuel tetiklemeyle APK'yi oluşturur, birim testlerini ve imzayı kontrol eder. Actions çalışmasının Artifacts bölümünden **Akilli-Kamera** ZIP dosyasını indirin; içeriği `Akilli-Kamera.apk` ve SHA256 kontrol dosyasıdır.
 Bu ilk prototip test/debug imzasıyla dağıtılır; üretim imzası ve fiziksel cihaz doğrulaması ayrıca yapılmalıdır.
+
+## v1.1
+Başlangıç ekranı kamera izni ve ses motoru olmadan güvenli açılır. Kamera düğmesiyle analiz başlatılır. Yapay zekâya görüntü kopyası verilir; ekrana çizilen asıl görüntü ayrı tutulur. Türkçe ses motoru ihtiyaç halinde başlatılır. Android emülatör açılış ve model çıkarımı regresyon testleri eklenmiştir.
