@@ -72,6 +72,8 @@ class StartupAndInferenceTest {
             android.util.Log.i("AkilliKamera","Wide photo results: $found")
             assertTrue("Left real cat missing: $found",found.any{it.name=="Kedi" && it.x<.48f})
             assertTrue("Right real cat missing: $found",found.any{it.name=="Kedi" && it.x>.62f})
+            assertEquals("Tile fragments must not become extra objects: $found",2,found.size)
+            assertTrue(found.all{it.name=="Kedi"})
         }
         assertFalse(wide.isRecycled);image.recycle();wide.recycle()
     }

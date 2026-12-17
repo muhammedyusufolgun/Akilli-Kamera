@@ -74,6 +74,7 @@ class FrameDetector private constructor(private val context:Context) : AutoClose
             else->listOf(ScanRegion.regions[index%ScanRegion.regions.size])
         }
         val all=full.toMutableList()
+        val clippedBoxes=mutableSetOf<Finding>()
         for(region in regions){
             val left=(region.left*frame.width).roundToInt().coerceIn(0,frame.width-1)
             val top=(region.top*frame.height).roundToInt().coerceIn(0,frame.height-1)
@@ -90,11 +91,22 @@ class FrameDetector private constructor(private val context:Context) : AutoClose
                     val clipped=(region.left>0 && candidate.l<.025f)||(region.top>0 && candidate.t<.025f)||
                         (region.right<1 && candidate.r>.975f)||(region.bottom<1 && candidate.b>.975f)
                     if(clipped && all.any{it.name==mapped.name && intersectionOverSmaller(it,mapped)>.65f})continue
+                    if(clipped)clippedBoxes.add(mapped)
                     all.add(mapped)
                 }
             }finally{if(crop!==frame)crop.recycle()}
         }
-        return mergeDetections(all)
+        val merged=mergeDetections(all)
+        // A partial tile detection inside a stronger full object is usually a
+        // fragment (for example a cat's head classified as a bird). Count the
+        // stronger object rather than recording a second false label.
+        return merged.filter{box->
+            box !in clippedBoxes || merged.none{other->
+                other!==box && (other.confidence?:0f)>=(box.confidence?:0f) &&
+                    intersectionOverSmaller(other,box)>.80f &&
+                    (other.r-other.l)*(other.b-other.t)>(box.r-box.l)*(box.b-box.t)
+            }
+        }
     }
     override fun close(){lite?.close();detector?.close()}
     companion object {fun create(context:Context)=FrameDetector(context.applicationContext)}

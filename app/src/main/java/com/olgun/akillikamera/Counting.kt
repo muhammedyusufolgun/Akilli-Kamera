@@ -31,7 +31,11 @@ fun mergeDetections(items:List<Finding>):List<Finding> {
             val iou=overlap(other,f)
             val same=other.name==f.name
             val ratio=min((other.r-other.l)*(other.b-other.t),(f.r-f.l)*(f.b-f.t))/max((other.r-other.l)*(other.b-other.t),(f.r-f.l)*(f.b-f.t))
-            iou>.75f || (same && (iou>.4f || ratio>.30f && intersectionOverSmaller(other,f)>.85f))
+            val coverage=intersectionOverSmaller(other,f)
+            // Strongly overlapping labels often describe the same instance. Do not
+            // suppress a much smaller, independently localized item (e.g. phone in hand).
+            iou>.75f || (same && (iou>.4f || ratio>.30f && coverage>.85f)) ||
+                (!same && (iou>.60f || ratio>.40f && coverage>.80f))
         }) result.add(f)
     }
     return result

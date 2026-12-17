@@ -44,6 +44,9 @@ class CountingTest {
         val nested=Finding("Kedi",.7f,.10f,.18f,.38f,.85f)
         val right=Finding("Kedi",.8f,.57f,.2f,.88f,.8f)
         assertEquals(2,mergeDetections(listOf(left,nested,right)).size)
+        val competing=Finding("Köpek",.7f,.09f,.32f,.41f,.9f)
+        val tiny=Finding("Telefon",.8f,.18f,.3f,.23f,.38f)
+        assertEquals(listOf("Kedi","Kedi","Telefon"),mergeDetections(listOf(left,right,competing,tiny)).map{it.name})
         assertEquals(listOf("Kedi"),listOf(left,right,Finding("Tahmin",.8f,0f,0f,1f,1f,true)).confirmedNames())
     }
     @Test fun countsSeparatePieces() {
