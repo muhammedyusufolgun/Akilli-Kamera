@@ -285,6 +285,83 @@ class StartupAndInferenceTest {
         history.clear()
     }
 
+    @Test fun profilePresetsPersistAndMigrate(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs=ctx.getSharedPreferences("test_tuning_store",android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().putString("performance","HIGH").putFloat("confidence",.33f).putInt("contrast",61).putInt("min_area",17).putString("small_label","Kalem").commit()
+        val store=ProfileTuningStore(prefs)
+        assertEquals(DetectionConfig(PerformanceProfile.HIGH,DetectionTuning(33,61,17),"Kalem"),store.current())
+        assertEquals(PerformanceProfile.ECONOMY.defaults,store.read(PerformanceProfile.ECONOMY))
+        assertEquals(PerformanceProfile.BALANCED.defaults,store.read(PerformanceProfile.BALANCED))
+        val draft=TuningDraft(PerformanceProfile.HIGH,store.all())
+        draft.select(PerformanceProfile.ECONOMY,DetectionTuning(24,40,8))
+        store.save(PerformanceProfile.ECONOMY,"Boncuk",draft.snapshot(DetectionTuning(42,70,23)))
+        val reopened=ProfileTuningStore(prefs)
+        assertEquals(DetectionConfig(PerformanceProfile.ECONOMY,DetectionTuning(42,70,23),"Boncuk"),reopened.current())
+        assertEquals(DetectionTuning(24,40,8),reopened.read(PerformanceProfile.HIGH))
+        prefs.edit().clear().putString("performance","HIGH").putFloat("confidence",.25f).putInt("contrast",50).putInt("min_area",12).commit()
+        assertEquals(PerformanceProfile.HIGH.defaults,ProfileTuningStore(prefs).current().tuning)
+        prefs.edit().clear().commit()
+    }
+
+    @Test fun settingsSlidersFollowSelectedProfile(){
+        val inst=InstrumentationRegistry.getInstrumentation()
+        val ctx=inst.targetContext
+        val prefs=ctx.getSharedPreferences("MainActivity",android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        fun all(v:android.view.View):List<android.view.View> = listOf(v)+if(v is ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
+        lateinit var dialog:android.app.AlertDialog
+        lateinit var spinner:android.widget.Spinner
+        lateinit var sliders:List<android.widget.SeekBar>
+        try{
+            ActivityScenario.launch(MainActivity::class.java).use{scenario->
+                scenario.onActivity{activity->
+                    val method=MainActivity::class.java.getDeclaredMethod("settings");method.isAccessible=true
+                    dialog=method.invoke(activity) as android.app.AlertDialog
+                    val views=all(dialog.window!!.decorView)
+                    spinner=views.filterIsInstance<android.widget.Spinner>().first()
+                    sliders=views.filterIsInstance<android.widget.SeekBar>()
+                    assertEquals(3,sliders.size)
+                    assertEquals(listOf(10,40,9),sliders.map{it.progress})
+                    spinner.setSelection(PerformanceProfile.ECONOMY.ordinal)
+                }
+                inst.waitForIdleSync()
+                scenario.onActivity{
+                    assertEquals(listOf(25,55,21),sliders.map{it.progress})
+                    sliders[0].progress=32
+                    spinner.setSelection(PerformanceProfile.HIGH.ordinal)
+                }
+                inst.waitForIdleSync()
+                scenario.onActivity{
+                    assertEquals(listOf(5,25,3),sliders.map{it.progress})
+                    spinner.setSelection(PerformanceProfile.ECONOMY.ordinal)
+                }
+                inst.waitForIdleSync()
+                scenario.onActivity{
+                    assertEquals(listOf(32,55,21),sliders.map{it.progress})
+                    all(dialog.window!!.decorView).filterIsInstance<android.widget.Button>().first{it.text.toString()=="Bu modun varsayılanlarına dön"}.performClick()
+                    assertEquals(listOf(25,55,21),sliders.map{it.progress})
+                    sliders[0].progress=29
+                    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+                }
+                inst.waitForIdleSync()
+                scenario.recreate()
+                scenario.onActivity{activity->
+                    assertEquals(DetectionTuning(44,65,24),ProfileTuningStore(activity.getPreferences(android.content.Context.MODE_PRIVATE)).current().tuning)
+                    val method=MainActivity::class.java.getDeclaredMethod("settings");method.isAccessible=true
+                    val reopened=method.invoke(activity) as android.app.AlertDialog
+                    val views=all(reopened.window!!.decorView)
+                    val seek=views.filterIsInstance<android.widget.SeekBar>()
+                    assertEquals(listOf(29,55,21),seek.map{it.progress})
+                    seek[0].progress=12
+                    reopened.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
+                }
+                inst.waitForIdleSync()
+                assertEquals(DetectionTuning(44,65,24),ProfileTuningStore(prefs).current().tuning)
+            }
+        }finally{prefs.edit().clear().commit()}
+    }
+
     @Test fun localEnrollmentMigrationAndIntegrity(){
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         val file=java.io.File(ctx.filesDir,"enrollments.enc")

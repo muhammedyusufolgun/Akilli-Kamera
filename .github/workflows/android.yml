@@ -26,6 +26,7 @@ jobs:
       - name: ARM64 yayın APK ve birim testleri
         run: gradle --no-daemon -ParmOnly=true testReleaseUnitTest assembleRelease
       - name: APK doğrula ve gerekirse kalıcı anahtarla imzala
+        id: package
         env:
           SMARTCAM_KEYSTORE_B64: ${{ secrets.SMARTCAM_KEYSTORE_B64 }}
           SMARTCAM_KEYSTORE_PASSWORD: ${{ secrets.SMARTCAM_KEYSTORE_PASSWORD }}
@@ -56,18 +57,25 @@ jobs:
             KEY="$RUNNER_TEMP/smartcam.p12"
             trap 'rm -f "$KEY"' EXIT
             printf '%s' "$SMARTCAM_KEYSTORE_B64" | base64 -d > "$KEY"
-            "$SDK/apksigner" sign --ks "$KEY" --ks-key-alias smartcam --ks-pass env:SMARTCAM_KEYSTORE_PASSWORD --key-pass env:SMARTCAM_KEYSTORE_PASSWORD --out dist/Akilli-Kamera.apk "$APK"
-            "$SDK/apksigner" verify --verbose --print-certs dist/Akilli-Kamera.apk | tee dist/SIGNING.txt
+            OUTPUT=dist/Akilli-Kamera.apk
+            "$SDK/apksigner" sign --ks "$KEY" --ks-key-alias smartcam --ks-pass env:SMARTCAM_KEYSTORE_PASSWORD --key-pass env:SMARTCAM_KEYSTORE_PASSWORD --v4-signing-enabled false --out "$OUTPUT" "$APK"
+            "$SDK/apksigner" verify --verbose --print-certs "$OUTPUT" | tee dist/SIGNING.txt
+            grep -qi 'dcb0a507c1a6c8523cc2182e4f8e1058aa312a3724fdd0d14464f4c2a96b78fe' dist/SIGNING.txt
+            echo "artifact_name=Akilli-Kamera-IMZALI" >> "$GITHUB_OUTPUT"
           else
             # Never generate changing debug signatures for a production release.
-            cp "$APK" dist/Akilli-Kamera-unsigned.apk
-            echo 'Kalıcı imza gerekli (GitHub Secrets veya güvenli yerel imzalama).' > dist/SIGNING.txt
+            # The raw build intentionally has no .apk extension so Android
+            # cannot mistake it for an installable signed release.
+            OUTPUT=dist/Akilli-Kamera-IMZASIZ-KURULMAZ.bin
+            cp "$APK" "$OUTPUT"
+            echo 'KURULMAZ: Bu dosya yalnızca imzalama içindir. İmzalı Akilli-Kamera APK dosyasını kullanın.' > dist/SIGNING.txt
+            echo "artifact_name=Akilli-Kamera-IMZASIZ-KURULMAZ" >> "$GITHUB_OUTPUT"
           fi
           rm dist/aligned.apk
-          sha256sum dist/*.apk > dist/SHA256.txt
+          sha256sum "$OUTPUT" > dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Akilli-Kamera
+          name: ${{ steps.package.outputs.artifact_name }}
           path: dist/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

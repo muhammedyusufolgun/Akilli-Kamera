@@ -64,3 +64,9 @@ Yedeklerde özellik vektörleri kompakt ikili kodlamayla saklanır; eski v1.2 ve
 - Varsayılan algılama güveni %25; ayarlar kalıcıdır. Görüntü sınıflandırma tahmini kesin nesne sayısı veya doğrulanmış geçmiş satırı değildir. Canlı görüntüde önceki bitmap güvenle serbest bırakılır.
 - Önceki kalıcı yayın anahtarı ile imzalanınca v1.5 üzerine güncelleme kurulabilir. GitHub'dan indirilen IMZASIZ paketi Android'e kurmayın; doğrulanmış imzalı yayın APK'sını kullanın.
 - Çok bölgeli fotoğraf testinde görülen kırpılmış yanlış etiketler için benzer boyutlu, güçlü örtüşen farklı sınıflar ayrıştırıldı; daha güçlü nesnenin içindeki kesik bölge parçaları ek sayı olarak alınmaz. Aynı görüntüde iki farklı konumdaki kedi için tam iki nesne regresyonu eklenmiştir.
+
+### v1.7
+- Performans modları kendi algılama önayarlarını taşır. Ekonomi: %40 güven, 65 kontrast, 24 piksel; Dengeli: %25, 50, 12; Yüksek hassasiyet: %20, 35, 6. Değerler deneysel başlangıç ayarlarıdır, doğruluk/pil tasarrufu garantisi değildir.
+- Mod seçildiğinde üç çubuk anında güncellenir. Her mod ayrı özelleştirilebilir; Uygula ile saklanır, Vazgeç değişiklikleri iptal eder. Seçili modu varsayılanlarına döndürme düğmesi vardır. v1.6'daki özel ayarlar mevcut moda taşınır.
+- Canlı kamera ve fotoğraf analizi seçili performans profiline göre çalışır; güven eşiği, kontrast ve minimum parça alanı bir kare için birlikte alınır.
+- GitHub Secrets yapılandırılmadığında ham derleme 'IMZASIZ-KURULMAZ' adıyla .bin uzantısında sunulur; yanlışlıkla Android'e yüklenemez. İmzalı yayın APK'sı ayrıca kalıcı sertifikayla hazırlanır.

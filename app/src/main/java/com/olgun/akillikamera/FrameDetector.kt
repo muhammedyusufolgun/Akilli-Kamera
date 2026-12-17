@@ -64,8 +64,8 @@ class FrameDetector private constructor(private val context:Context) : AutoClose
      */
     fun scan(frame:Bitmap,threshold:Float,profile:PerformanceProfile,still:Boolean=false):List<Finding>{
         val index=frameIndex;frameIndex=if(frameIndex==Int.MAX_VALUE)0 else frameIndex+1
-        val secondary=still || profile==PerformanceProfile.HIGH ||
-            (profile==PerformanceProfile.BALANCED && index%3==0)
+        val secondary=profile==PerformanceProfile.HIGH ||
+            (profile==PerformanceProfile.BALANCED && (still || index%3==0))
         val full=find(frame,threshold,secondary)
         if(profile==PerformanceProfile.ECONOMY || !available)return full
         val regions=when{

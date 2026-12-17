@@ -57,7 +57,10 @@ class MainActivity : ComponentActivity() {
     private var historyDialog: AlertDialog?=null
     private var historyFilter=HistoryFilter()
     private var historyCount:TextView?=null
-    @Volatile private var profile=PerformanceProfile.BALANCED
+    @Volatile private var config=DetectionConfig(PerformanceProfile.BALANCED,PerformanceProfile.BALANCED.defaults,"Nesne")
+    private val profile get()=config.profile
+    private val confidence get()=config.tuning.confidence
+    private lateinit var tuningStore:ProfileTuningStore
     private var screenKept=false
     private var speech: TextToSpeech? = null
     private var initializingSpeech = false
@@ -74,10 +77,6 @@ class MainActivity : ComponentActivity() {
     @Volatile private var modes = DetectionModes()
     private val activeColor = 0xffbae6fd.toInt()
     @Volatile private var line = .5f
-    @Volatile private var label = "Nesne"
-    @Volatile private var threshold = 50
-    @Volatile private var minArea = 12
-    @Volatile private var confidence = .25f
     private var front = false
     private var findings = emptyList<Finding>()
     private var passages = emptyMap<String, Passage>()
@@ -132,14 +131,10 @@ class MainActivity : ComponentActivity() {
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         history=NameHistory(this)
         enrollments=EnrollmentStore(this)
-        val preferences=getPreferences(MODE_PRIVATE)
-        profile=PerformanceProfile.from(preferences.getString("performance",null))
-        confidence=preferences.getFloat("confidence",.25f).coerceIn(.15f,.9f)
-        label=preferences.getString("small_label","Nesne")?:"Nesne"
-        threshold=preferences.getInt("contrast",50).coerceIn(10,150)
-        minArea=preferences.getInt("min_area",12).coerceIn(3,500)
+        tuningStore=ProfileTuningStore(getPreferences(MODE_PRIVATE))
+        config=tuningStore.current()
         buildUi()
-        status.text = "Hazır • Kamera veya fotoğraf açın"
+        status.text = "Hazır • ${profile.title} • Kamera veya fotoğraf açın"
     }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
     private fun text(value: String, size: Int = 15, color: Int=ink, bold: Boolean=false) = TextView(this).apply {
@@ -296,6 +291,7 @@ class MainActivity : ComponentActivity() {
             beginRecording(emptyList())
         }
         val token=sourceRequest
+        worker.execute{lastAnalyzedTime=0L}
         imageSource=ImageSource.CAMERA;live=true;lastSpoken="";lastSpeakTime=0;speech?.stop()
         findings=emptyList();displayFrame(null,emptyList());refresh();updateButtons()
         status.text="Kamera açılıyor • ${profile.title}…"
@@ -364,13 +360,15 @@ class MainActivity : ComponentActivity() {
     private fun processFrame(bitmap: Bitmap,token: Int,time: Long,track: Boolean) {
         if(token!=generation || isDestroyed) {bitmap.recycle();return}
         val m=modes
-        val mode=if(track)profile else PerformanceProfile.HIGH
+        val selected=config
+        val mode=selected.profile
+        val tuning=selected.tuning
         val started=SystemClock.elapsedRealtime()
         var engineError=false
         val detected = if(m.recognize || m.crossing) {
             try {
                 val d=detector ?: createDetector().also{detector=it}
-                d.scan(bitmap,confidence,mode,still=!track).also{if(!d.available)engineError=true}
+                d.scan(bitmap,tuning.confidence,mode,still=!track).also{if(!d.available)engineError=true}
             } catch(e:Exception){engineError=true;Log.w("AkilliKamera","Nesne algılama",e);emptyList()}
               catch(e:LinkageError){engineError=true;Log.w("AkilliKamera","Nesne algılama kütüphanesi",e);emptyList()}
         } else emptyList()
@@ -380,18 +378,18 @@ class MainActivity : ComponentActivity() {
             catch(e:LinkageError){Log.w("AkilliKamera","Tanıt kütüphanesi",e);detected}
         } else detected
         val small=if(m.small) {
-            val scale=min(1f,(if(mode==PerformanceProfile.ECONOMY)640f else if(mode==PerformanceProfile.HIGH)1000f else 800f)/max(bitmap.width,bitmap.height))
+            val scale=min(1f,mode.smallMaxDimension.toFloat()/max(bitmap.width,bitmap.height))
             val reduced=Bitmap.createScaledBitmap(bitmap,max(1,(bitmap.width*scale).roundToInt()),max(1,(bitmap.height*scale).roundToInt()),true)
             try{
                 val pixels=IntArray(reduced.width*reduced.height)
                 reduced.getPixels(pixels,0,reduced.width,0,0,reduced.width,reduced.height)
-                SmallCounter.count(pixels,reduced.width,reduced.height,label,threshold,minArea)
+                SmallCounter.count(pixels,reduced.width,reduced.height,selected.smallLabel,tuning.contrast,tuning.minArea)
             }finally{if(reduced!==bitmap)reduced.recycle()}
         } else emptyList()
         val entries=enrollments.all()
         val onlyPeople=recognized.all { it.name=="İnsan" || entries.any{e->e.type==Enrollment.FACE && e.name==it.name} }
         val suggestion=if(m.recognize && onlyPeople && small.isEmpty()) {
-            try { personalEngine().classify(bitmap,confidence)?.let{listOf(it.copy(suggestion=true))}?:emptyList() }
+            try { personalEngine().classify(bitmap,tuning.confidence)?.let{listOf(it.copy(suggestion=true))}?:emptyList() }
             catch(e:Exception){Log.w("AkilliKamera","Sınıflandırma",e);emptyList()}
             catch(e:LinkageError){Log.w("AkilliKamera","Sınıflandırma kütüphanesi",e);emptyList()}
         } else emptyList()
@@ -453,35 +451,69 @@ class MainActivity : ComponentActivity() {
             decoder.setTargetSize(max(1,(info.size.width*scale).roundToInt()),max(1,(info.size.height*scale).roundToInt()))
         }
     }
-    private fun settings() {
-        val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(20),dp(8),dp(20),dp(8)) }
+    private fun settings():AlertDialog {
+        val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(6),dp(16),dp(10)) }
         val profileChoices=PerformanceProfile.entries
+        val draft=TuningDraft(profile,tuningStore.all())
         val profileSelector=Spinner(this).apply{
+            contentDescription="Performans modu"
             adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,profileChoices.map{it.title})
-            setSelection(profile.ordinal)
+            setSelection(draft.selected.ordinal)
         }
         box.addView(text("Performans modu",14,ink,true));box.addView(profileSelector)
-        box.addView(text("Ekonomi: düşük çözünürlük ve seyrek analiz. Dengeli: günlük kullanım. Yüksek hassasiyet: hızlı geçiş ve ayrıntılı analiz; daha çok pil tüketebilir.",11,muted))
-        val name=EditText(this).apply { setText(label); hint="Örn. Boncuk, Kalem"; setSingleLine(true) }
-        box.addView(text("Küçük nesne adı")); box.addView(name)
-        fun slider(title: String,initial: Int,max: Int,min: Int=0): SeekBar {
-            val caption=text("$title: $initial"); box.addView(caption)
-            return SeekBar(this).apply { this.max=max-min; progress=initial-min; setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?,p: Int,from: Boolean){ caption.text="$title: ${p+min}" }
-                override fun onStartTrackingTouch(s: SeekBar?){}; override fun onStopTrackingTouch(s: SeekBar?){}
-            }); box.addView(this) }
+        val profileInfo=text(draft.selected.description,12,muted)
+        box.addView(profileInfo)
+        val name=EditText(this).apply { setText(config.smallLabel); hint="Örn. Boncuk, Kalem"; setSingleLine(true) }
+        box.addView(text("Küçük nesne adı"));box.addView(name)
+        fun slider(title:String,initial:Int,max:Int,min:Int,suffix:String=""):SeekBar{
+            val caption=text("$title: $initial$suffix",14,ink,true);box.addView(caption)
+            return SeekBar(this).apply{
+                contentDescription=title
+                this.max=max-min;progress=initial-min
+                setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+                    override fun onProgressChanged(s:SeekBar?,p:Int,from:Boolean){caption.text="$title: ${p+min}$suffix"}
+                    override fun onStartTrackingTouch(s:SeekBar?){}
+                    override fun onStopTrackingTouch(s:SeekBar?){}
+                });box.addView(this)
+            }
         }
-        val c=slider("Tanıma güveni (%)",(confidence*100).roundToInt(),90,15)
-        val t=slider("Zemin kontrast eşiği",threshold,150,10)
-        val a=slider("En küçük parça alanı (piksel)",minArea,500,3)
-        box.addView(text("Bu değer, küçük nesne sayımında kaç pikselden daha küçük lekelerin/gürültünün sayılmayacağını belirler. Küçük boncuk için azaltın; toz ve gölge yanlış sayılıyorsa artırın.",11,muted))
-        AlertDialog.Builder(this).setTitle("Algılama ayarları").setView(box).setPositiveButton("Uygula") { _,_->
-            label=name.text.toString().trim().take(40).ifBlank{"Nesne"}; confidence=(c.progress+15)/100f; threshold=t.progress+10; minArea=a.progress+3
+        val initial=draft.current()
+        val c=slider("Tanıma güven eşiği",initial.confidencePercent,90,15,"%")
+        box.addView(text("Düşük eşik daha çok aday gösterir; yanlış tahminler de artabilir.",11,muted))
+        val t=slider("Zemin kontrast eşiği",initial.contrast,150,10)
+        val a=slider("En küçük parça alanı",initial.minArea,500,3," piksel")
+        box.addView(text("Kontrast ve parça alanı küçük nesne sayımını etkiler. Küçük parçalar kaçıyorsa azaltın; toz ve gölge sayılıyorsa artırın.",11,muted))
+        fun visible()=DetectionTuning(c.progress+15,t.progress+10,a.progress+3)
+        fun showTuning(tuning:DetectionTuning){
+            c.progress=tuning.confidencePercent-15;t.progress=tuning.contrast-10;a.progress=tuning.minArea-3
+            val p=draft.selected
+            profileInfo.text="${p.description}\n${p.width} × ${p.height} • Hedef analiz aralığı ${p.intervalMs} ms"
+        }
+        showTuning(initial)
+        profileSelector.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+            override fun onNothingSelected(parent:AdapterView<*>?){}
+            override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
+                val next=profileChoices[position]
+                if(next!=draft.selected)showTuning(draft.select(next,visible()))
+            }
+        }
+        val reset=button("Bu modun varsayılanlarına dön"){showTuning(draft.reset())}
+        box.addView(reset,LinearLayout.LayoutParams(-1,dp(42)).apply{topMargin=dp(4)})
+        box.addView(text("Her modun çubuk ayarları ayrı saklanır. Uygula ile kaydedilir.",11,muted))
+        val scroll=ScrollView(this).apply{isFillViewport=false;addView(box)}
+        return AlertDialog.Builder(this).setTitle("Algılama ayarları").setView(scroll).setPositiveButton("Uygula"){_,_->
+            // Spinner's last selection may arrive just before the apply click.
             val next=profileChoices[profileSelector.selectedItemPosition]
-            val changed=next!=profile;profile=next
-            getPreferences(MODE_PRIVATE).edit().putString("performance",next.name).putFloat("confidence",confidence).putString("small_label",label).putInt("contrast",threshold).putInt("min_area",minArea).apply()
-            generation++;worker.execute{counter.discardTracks()};updateButtons()
-            if(live && changed)startCamera(preserveSession=true) else if(!live)reanalyzeStill()
+            if(next!=draft.selected)showTuning(draft.select(next,visible()))
+            val old=config
+            val saved=tuningStore.save(next,name.text.toString(),draft.snapshot(visible()))
+            val changed=saved.profile!=old.profile
+            config=saved
+            if(saved!=old){
+                generation++;worker.execute{counter.discardTracks()};updateButtons()
+                if(live && changed)startCamera(preserveSession=true) else if(!live){if(lastFrame!=null)reanalyzeStill() else status.text="Hazır • ${profile.title} • Kamera veya fotoğraf açın"}
+            }
+            toast("${next.title} ayarları uygulandı")
         }.setNegativeButton("Vazgeç",null).show()
     }
     private fun toggleSpeech(){
