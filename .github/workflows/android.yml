@@ -1,0 +1,36 @@
+name: Akıllı Kamera APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test ve APK
+        run: gradle --no-daemon testDebugUnitTest assembleDebug
+      - name: APK doğrula
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Akilli-Kamera.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/Akilli-Kamera.apk
+          unzip -l dist/Akilli-Kamera.apk | grep 'assets/efficientdet_lite0.tflite'
+          sha256sum dist/Akilli-Kamera.apk > dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Akilli-Kamera
+          path: dist/
+          if-no-files-found: error
