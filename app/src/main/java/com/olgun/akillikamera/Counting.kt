@@ -2,7 +2,7 @@ package com.olgun.akillikamera
 
 import kotlin.math.*
 
-data class Finding(val name: String, val confidence: Float?, val l: Float, val t: Float, val r: Float, val b: Float) {
+data class Finding(val name: String, val confidence: Float?, val l: Float, val t: Float, val r: Float, val b: Float, val suggestion:Boolean=false) {
     val x get() = (l+r)/2
     val y get() = (t+b)/2
 }
@@ -102,7 +102,7 @@ object TurkishLabels {
         "oven" to "Fırın", "toaster" to "Ekmek kızartıcı", "sink" to "Lavabo", "refrigerator" to "Buzdolabı",
         "book" to "Kitap", "clock" to "Saat", "vase" to "Vazo", "scissors" to "Makas",
         "teddy bear" to "Oyuncak ayı", "hair drier" to "Saç kurutucu", "toothbrush" to "Diş fırçası",
-        "carpet" to "Halı", "rug" to "Halı", "slipper" to "Terlik", "bead" to "Boncuk", "pencil" to "Kalem", "pen" to "Kalem"
+        "doormat" to "Paspas", "rug" to "Halı", "carpet" to "Halı", "sandal" to "Sandalet", "running shoe" to "Spor ayakkabı", "ballpoint" to "Tükenmez kalem", "fountain pen" to "Dolma kalem", "pencil box" to "Kalem kutusu", "slipper" to "Terlik", "bead" to "Boncuk", "pencil" to "Kalem", "pen" to "Kalem"
     )
-    fun translate(name: String) = labels[name.lowercase().trim().replace('_',' ')] ?: name
+    fun translate(name: String) = labels[name.lowercase().trim().replace('_',' ')] ?: labels[name.substringBefore(",").lowercase().trim().replace('_',' ')] ?: name.substringBefore(",")
 }

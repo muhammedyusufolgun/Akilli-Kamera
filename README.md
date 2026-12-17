@@ -22,3 +22,13 @@ Bu ilk prototip test/debug imzasıyla dağıtılır; üretim imzası ve fiziksel
 
 ## v1.1
 Başlangıç ekranı kamera izni ve ses motoru olmadan güvenli açılır. Kamera düğmesiyle analiz başlatılır. Yapay zekâya görüntü kopyası verilir; ekrana çizilen asıl görüntü ayrı tutulur. Türkçe ses motoru ihtiyaç halinde başlatılır. Android emülatör açılış ve model çıkarımı regresyon testleri eklenmiştir.
+
+## v1.2 SmartCam
+- Siyah zeminli ortalı beyaz Akıllı Kamera başlığına dokunmak görüntüyü temizler, kayıtlı veriyi silmez. Video ve Model menüleri kaldırıldı.
+- Kaydet canlı kamera sırasında kayıt oturumu açar; Kaydı Bitir, Dondur, başlık veya uygulamanın arka plana alınması oturumu bitirir. Her farklı ad oturum başına bir satırdır. Dondurulmuş görüntü/fotoğrafta Kaydet tek seferlik kayıt yapar.
+- Geçmişte isimler ayrı satırlar, Excel XLSX ve sayfalı PDF çıktısı alınabilir. İki formatta başlık siyah, beyaz ve kalın.
+- Tanıt: kişi veya özel nesne için izinli tek fotoğraf, kayıtlı kamera karesi veya kamera çekimi. Düzelt ile ad değiştirme veya yeni örnek ekleme; Sil ve parola korumalı .smartcam dosyası içe/dışa aktarımı. Azami 250 kayıt, kayıt başına 5 örnek. Yalnızca özellik vektörleri ve kullanıcı adları saklanır. Görüntü kopyası saklanmaz.
+- Dahili modeller: EfficientDet Lite0, EfficientNet Lite0 (tek görüntü sınıflandırma tahmini), MobileNet V3 Small görsel benzerlik, OpenCV Zoo YuNet ve SFace. Model değiştirme veya indirme kullanıcıya sorulmaz. COCO dışındaki nesneler için tek görüntü tahmini veya örnek eşleştirme kullanılır; tüm nesneleri kesin tanıma ve kimlik doğrulama garantisi yoktur.
+- Tanıt benzerlik eşikleri deneysel; benzer yüzler veya nesneler yanlış eşleşebilir, ışık ve açı sonucu etkiler. İzinli kayıtlı kişiler dışında kimlik araması yapılmaz. Arşiv ve geçmiş yereldir; kişisel bilgiler dışarı aktarılırken kullanıcı sorumluluğunda parola veya dosya konumu seçilir.
+- OpenCV 4.12.0, model kaynakları: https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet ve https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface. Model lisansları APK içine dahil edilir.
+- Android cihaz testleri; x86_64 emülatöründe MediaPipe yerel ARM64 çıkarımı atlanır, arayüz/raporlama/yedek testlerine devam edilir.

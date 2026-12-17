@@ -31,6 +31,12 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk dist/Akilli-Kamera.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/Akilli-Kamera.apk
           unzip -l dist/Akilli-Kamera.apk | grep 'assets/efficientdet_lite0.tflite'
+          unzip -l dist/Akilli-Kamera.apk | grep 'assets/mobilenet_v3_small.tflite'
+          unzip -l dist/Akilli-Kamera.apk | grep 'assets/efficientnet_lite0.tflite'
+          unzip -l dist/Akilli-Kamera.apk | grep 'assets/yunet.onnx'
+          unzip -l dist/Akilli-Kamera.apk | grep 'assets/sface.onnx'
+          unzip -l dist/Akilli-Kamera.apk | grep 'lib/arm64-v8a/libmediapipe_tasks_vision_jni.so'
+          unzip -l dist/Akilli-Kamera.apk | grep 'lib/arm64-v8a/libopencv_java4.so'
           sha256sum dist/Akilli-Kamera.apk > dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -61,11 +67,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: |
-            result=0
-            gradle --no-daemon connectedDebugAndroidTest || result=$?
-            timeout 15s adb logcat -d -s AkilliKamera AndroidRuntime > emulator-log.txt || true
-            exit "$result"
+          script: result=0; gradle --no-daemon connectedDebugAndroidTest || result=$?; timeout 15s adb logcat -d -s AkilliKamera AndroidRuntime > emulator-log.txt || true; exit "$result"
       - name: Save emulator logs
         if: always()
         run: |

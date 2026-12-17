@@ -11,7 +11,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
-import android.media.MediaMetadataRetriever
 import android.speech.tts.TextToSpeech
 import android.view.*
 import android.widget.*
@@ -21,9 +20,6 @@ import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.*
 
@@ -51,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private val counter = CrossingCounter() // worker thread only
     @Volatile private var generation = 0
     @Volatile private var live = false
+    private var lastAnalyzedTime=0L
     @Volatile private var mode = 0
     @Volatile private var line = .5f
     @Volatile private var label = "Nesne"
@@ -61,33 +58,58 @@ class MainActivity : ComponentActivity() {
     private var findings = emptyList<Finding>()
     private var passages = emptyMap<String, Passage>()
     private var lastFrame: Bitmap? = null
-    private var pendingExport = ""
+    private lateinit var history: NameHistory
+    private lateinit var enrollments: EnrollmentStore
+    private lateinit var recordButton: Button
+    private var personal: PersonalRecognizer? = null // worker thread
+    private var pendingExport: List<String> = emptyList()
+    private var pendingBackup: ByteArray? = null
+    private data class EnrollRequest(val type:String, val existing:Enrollment?=null)
+    private var enrollRequest: EnrollRequest? = null
+    private var awaitingCapturePermission=false
     private var currentSource = "Kamera"
     private var lastSpoken = ""
     private var lastSpeakTime = 0L
     private var speakAuto = false
-    private val modelFile get() = File(filesDir,"custom.tflite")
-    private val historyFile get() = File(filesDir,"sayim.csv")
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startCamera() else status.text = "Kamera izni verilmedi. Fotoğraf veya video seçebilirsiniz."
+        if(awaitingCapturePermission) {
+            awaitingCapturePermission=false
+            if(granted) launchEnrollmentCamera() else toast("Fotoğraf çekmek için kamera izni gerekli")
+        } else if (granted) startCamera() else status.text = "Kamera izni verilmedi. Fotoğraf seçebilirsiniz."
     }
     private val photoPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let { analyzePhoto(it) } }
-    private val videoPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let { analyzeVideo(it) } }
-    private val modelPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let { importModel(it) } }
-    private val exportPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
-        if (uri != null) try {
-            contentResolver.openOutputStream(uri)?.use { it.write(pendingExport.toByteArray(Charsets.UTF_8)) }
-                ?: error("Dosya açılamadı")
-            toast("CSV kaydedildi")
-        } catch (e: Exception) { toast("Dışa aktarma başarısız: ${e.message}") }
+    private val enrollPhotoPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if(uri!=null) worker.execute {
+            try { val bitmap=decodePhoto(uri);runOnUiThread{if(!isDestroyed) confirmEnrollment(bitmap)} }
+            catch(e:Exception){runOnUiThread{toast("Fotoğraf açılamadı: ${e.message}")}}
+        }
     }
+    private val capturePicker = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        if(bitmap!=null) confirmEnrollment(bitmap)
+    }
+    private val xlsxPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
+        uri?.let{writeReport(it,false,pendingExport.toList())}
+    }
+    private val pdfPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        uri?.let{writeReport(it,true,pendingExport.toList())}
+    }
+    private val backupPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val content=pendingBackup;pendingBackup=null
+        if(uri!=null && content!=null) worker.execute{
+            try{contentResolver.openOutputStream(uri)?.use{it.write(content)}?:error("Dosya açılamadı");runOnUiThread{toast("Şifreli Tanıt yedeği kaydedildi")}}
+            catch(e:Exception){runOnUiThread{toast("Dışa aktarma başarısız: ${e.message}")}}
+        }
+    }
+    private val restorePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let{importEnrollments(it)} }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = bg; window.navigationBarColor = bg
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        history=NameHistory(this)
+        enrollments=EnrollmentStore(this)
         buildUi()
-        status.text = "Hazır • Başlamak için Kamera, Fotoğraf veya Video seçin"
+        status.text = "Hazır • Kamera veya Fotoğraf seçin"
     }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
     private fun text(value: String, size: Int = 15, color: Int=ink, bold: Boolean=false) = TextView(this).apply {
@@ -113,13 +135,13 @@ class MainActivity : ComponentActivity() {
             v.setPadding(dp(8)+bars.left,dp(4)+bars.top,dp(8)+bars.right,dp(4)+bars.bottom)
             inset
         }
-        val header = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setBackgroundColor(Color.WHITE); setPadding(dp(8),dp(4),dp(8),dp(4)) }
-        val logo = ImageView(this).apply { setImageResource(com.olgun.akillikamera.R.drawable.ic_camera) }
-        header.addView(logo,LinearLayout.LayoutParams(dp(38),dp(38)))
-        val titles = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; addView(text("Akıllı Kamera",20,blue,true)); addView(text("Nesne tanıma • Sayma • Hareket",11,muted)) }
-        header.addView(titles,LinearLayout.LayoutParams(0,-2,1f))
-        header.addView(text("OLGUN",12,muted,true))
-        root.addView(header)
+        val header=text("Akıllı Kamera",24,Color.WHITE,true).apply {
+            gravity=Gravity.CENTER;setBackgroundColor(Color.BLACK)
+            contentDescription="Akıllı Kamera — ekrandaki görüntüyü temizle"
+            setOnClickListener { clearDisplay() }
+            setPadding(dp(6),dp(10),dp(6),dp(10))
+        }
+        root.addView(header,LinearLayout.LayoutParams(-1,-2))
         status = text("Kamera hazırlanıyor…",12,muted)
         root.addView(status)
         body=LinearLayout(this)
@@ -141,25 +163,26 @@ class MainActivity : ComponentActivity() {
                     status.text=if(live) "Canlı kamera • ${modes.selectedItem}" else "Mod seçildi • Kamerayı veya dosyayı açın"
                 }
                 details.text=when(position) {
-                    1 -> "Düz ve tek renkli zeminde parçaları ayırın. Ayarlar'dan nesne adını, kontrastı ve asgari alanı seçin."
+                    1 -> "Düz ve tek renkli zeminde parçaları ayırın. Ayarlar'dan nesne adını, kontrastı ve en küçük parça boyutunu seçin."
                     2 -> "Sabit kamera kullanın. Kırmızı çizgiye dokunarak yerini değiştirin. Geçişler iki yönde sayılır."
-                    else -> "Ekrandaki anlık nesneler sayılır; model yalnızca eğitildiği sınıfları tanır."
+                    else -> "Nesne tanıma, hazır modeller ve Tanıt kayıtlarıyla çalışır. Yukarıdaki başlığa dokunarak görüntüyü temizleyin."
                 }
             }
         }
-        panel.addView(buttons("Kamera" to { startCamera() },"Kamera çevir" to { front=!front; startCamera() },"Dondur" to { stopSource(); status.text="Görüntü donduruldu" }))
-        panel.addView(buttons("Fotoğraf" to { photoPicker.launch("image/*") },"Video" to { videoPicker.launch("video/*") },"Ayarlar" to { settings() }))
+        panel.addView(buttons("Kamera" to { startCamera() },"Kamera çevir" to { front=!front; startCamera() },"Dondur" to { finishRecording();stopSource(); status.text="Görüntü donduruldu" }))
+        panel.addView(buttons("Fotoğraf" to { photoPicker.launch("image/*") },"Tanıt" to { enrollmentMenu() },"Ayarlar" to { settings() }))
         summary=text("Toplam: 0 nesne",22,blue,true)
         panel.addView(summary)
         results=text("Henüz nesne tespit edilmedi.",15,ink)
         results.setBackground(rounded(Color.WHITE,0xffe2e8f0.toInt()))
         panel.addView(results)
-        details=text("Ekrandaki anlık nesneler sayılır; model yalnızca eğitildiği sınıfları tanır.",12,muted)
+        details=text("Nesne tanıma, hazır modeller ve Tanıt kayıtlarıyla çalışır. Yukarıdaki başlığa dokunarak görüntüyü temizleyin.",12,muted)
         panel.addView(details)
-        panel.addView(buttons("Sesli oku" to { speak(true) },"Kaydet" to { saveHistory() },"Sıfırla" to { resetCounts() }))
-        panel.addView(buttons("Geçmiş" to { showHistory() },"Excel / CSV" to { exportHistory() },"Model" to { modelMenu() }))
+        val recordRow=buttons("Sesli oku" to { speak(true) },"Kaydet" to { toggleRecording() },"Sıfırla" to { resetCounts() })
+        recordButton=recordRow.getChildAt(1) as Button
+        panel.addView(recordRow)
+        panel.addView(buttons("Geçmiş" to { showHistory() },"Dışarı aktar" to { exportHistory() }))
         panel.addView(text("Çevrimdışı • Görüntüler telefonda işlenir",11,muted))
-        root.addView(text("Muhammed Yusuf OLGUN",11,muted).apply { gravity=Gravity.CENTER })
         layoutBody()
         modes.onItemSelectedListener = modeListener
         setContentView(root)
@@ -189,6 +212,7 @@ class MainActivity : ComponentActivity() {
         stopSource()
         val token=generation
         currentSource="Kamera"; live=true
+        findings=emptyList();lastFrame=null;surface.setFrame(null,emptyList(),mode==2,line);refresh()
         status.text="Kamera açılıyor…"
         val future=try { ProcessCameraProvider.getInstance(this) } catch(e: Exception) {
             live=false; reportError(e); return
@@ -205,6 +229,9 @@ class MainActivity : ComponentActivity() {
                 a.setAnalyzer(worker) { proxy ->
                     try {
                         if(live) {
+                            val now=SystemClock.elapsedRealtime()
+                            if(now-lastAnalyzedTime<180L)return@setAnalyzer
+                            lastAnalyzedTime=now
                             val frameToken=generation
                             val rotation=proxy.imageInfo.rotationDegrees
                             val matrix=Matrix().apply { postRotate(rotation.toFloat()); if(front) postScale(-1f,1f) }
@@ -226,7 +253,13 @@ class MainActivity : ComponentActivity() {
         analysis=null
         if (!worker.isShutdown) worker.execute { counter.discardTracks() }
     }
-    private fun createDetector(custom: File?=null): FrameDetector = FrameDetector.create(this, custom)
+    private fun createDetector(): FrameDetector = FrameDetector.create(this)
+    private fun personalEngine(): PersonalRecognizer = personal ?: PersonalRecognizer(applicationContext).also { personal=it }
+    private fun clearDisplay() {
+        finishRecording();stopSource();findings=emptyList();passages=emptyMap();lastFrame=null
+        worker.execute{counter.reset()};surface.setFrame(null,emptyList(),mode==2,line)
+        refresh();status.text="Görüntü temizlendi • Kamera veya Fotoğraf seçin"
+    }
     private fun processFrame(bitmap: Bitmap,token: Int,time: Long,track: Boolean) {
         if(token!=generation || isDestroyed) return
         val m=mode
@@ -239,8 +272,16 @@ class MainActivity : ComponentActivity() {
             if(reduced!==bitmap) reduced.recycle()
             list
         } else {
-            val d=detector ?: createDetector(modelFile.takeIf { it.exists() }).also { detector=it }
-            d.find(bitmap, confidence)
+            val d=detector ?: createDetector().also { detector=it }
+            val detected=d.find(bitmap, confidence)
+            val peopleAndObjects=try { personalEngine().match(bitmap,detected,enrollments.all()) }
+                catch(e:Exception){ Log.w("AkilliKamera","Tanıt analizi",e);detected }
+                catch(e:LinkageError){ Log.w("AkilliKamera","Tanıt kütüphanesi",e);detected }
+            if(peopleAndObjects.isEmpty() && m==0) {
+                try { personalEngine().classify(bitmap,confidence)?.let{listOf(it.copy(suggestion=true))}?:emptyList() }
+                catch(e:Exception){Log.w("AkilliKamera","Sınıflandırma",e);emptyList()}
+                catch(e:LinkageError){Log.w("AkilliKamera","Sınıflandırma kütüphanesi",e);emptyList()}
+            } else peopleAndObjects
         }
         if(token!=generation) return
         val pass=if(m==2 && track) counter.update(found,time,line) else counter.snapshot()
@@ -248,6 +289,10 @@ class MainActivity : ComponentActivity() {
             if(token==generation && !isDestroyed && !bitmap.isRecycled) {
                 lastFrame=bitmap; findings=found; passages=pass
                 surface.setFrame(bitmap,found,m==2,line); refresh()
+                if(history.recording) {
+                    try{history.observe(found.map{it.name})}
+                    catch(e:Exception){finishRecording();toast("Geçmiş kaydı başarısız")}
+                }
                 if(speakAuto && live) speak(false)
             }
         }
@@ -259,10 +304,10 @@ class MainActivity : ComponentActivity() {
             results.text=if(passages.isEmpty()) "Henüz çizgi geçişi yok. Görünen: ${findings.size}" else
                 passages.entries.joinToString("\n"){ (n,p)->"$n     → ${p.forward}  ← ${p.backward}" }
         } else {
-            summary.text="Toplam: ${findings.size} nesne"
+            summary.text="Toplam: ${findings.count{!it.suggestion}} nesne"
             results.text=if(findings.isEmpty()) "Nesne tespit edilmedi." else findings.groupBy{it.name}.entries.sortedByDescending{it.value.size}.joinToString("\n"){(n,v)->
                 val score=v.mapNotNull{it.confidence}.takeIf{it.isNotEmpty()}?.average()?.times(100)?.roundToInt()
-                "$n     ${v.size} adet"+(score?.let{"  •  %$it"} ?: "")
+                (if(v.any{it.suggestion}) "$n  •  görüntü tahmini" else "$n     ${v.size} adet")+(score?.let{"  •  %$it"} ?: "")
             }
         }
     }
@@ -272,42 +317,21 @@ class MainActivity : ComponentActivity() {
         toast("Sayaç sıfırlandı")
     }
     private fun analyzePhoto(uri: Uri) {
-        stopSource(); val token=generation; currentSource="Fotoğraf"; status.text="Fotoğraf inceleniyor…"
+        finishRecording();stopSource(); val token=generation; currentSource="Fotoğraf"; status.text="Fotoğraf inceleniyor…"
         worker.execute {
             try {
-                val src=ImageDecoder.createSource(contentResolver,uri)
-                val bitmap=ImageDecoder.decodeBitmap(src) { decoder,info,_ ->
-                    decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
-                    val s=min(1f,1280f/max(info.size.width,info.size.height))
-                    decoder.setTargetSize(max(1,(info.size.width*s).roundToInt()),max(1,(info.size.height*s).roundToInt()))
-                }
+                val bitmap=decodePhoto(uri)
                 processFrame(bitmap,token,0,false)
                 runOnUiThread { if(token==generation) status.text="Fotoğraf analizi • Tamamlandı" }
             } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) }
         }
     }
-    private fun analyzeVideo(uri: Uri) {
-        stopSource(); val token=generation; currentSource="Video"; status.text="Video inceleniyor… Dondur ile durdurun."
-        worker.execute {
-            val retriever=MediaMetadataRetriever()
-            try {
-                counter.reset(); retriever.setDataSource(this,uri)
-                val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: error("Video süresi okunamadı")
-                var ms=0L
-                while(ms<duration && token==generation) {
-                    val frame=retriever.getFrameAtTime(ms*1000,MediaMetadataRetriever.OPTION_CLOSEST)
-                    if(frame!=null) {
-                        val s=min(1f,960f/max(frame.width,frame.height))
-                        val resized=Bitmap.createScaledBitmap(frame,max(1,(frame.width*s).roundToInt()),max(1,(frame.height*s).roundToInt()),true)
-                        if(resized!==frame) frame.recycle()
-                        processFrame(resized,token,ms,true)
-                    }
-                    val percent=(ms*100/max(1L,duration)).toInt()
-                    runOnUiThread { if(token==generation) status.text="Video analizi • %$percent" }
-                    ms+=200
-                }
-                runOnUiThread { if(token==generation) status.text="Video analizi • Tamamlandı (0,2 sn örnekleme)" }
-            } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) } finally { retriever.release() }
+    private fun decodePhoto(uri:Uri):Bitmap {
+        val src=ImageDecoder.createSource(contentResolver,uri)
+        return ImageDecoder.decodeBitmap(src){decoder,info,_->
+            decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+            val scale=min(1f,1280f/max(info.size.width,info.size.height))
+            decoder.setTargetSize(max(1,(info.size.width*scale).roundToInt()),max(1,(info.size.height*scale).roundToInt()))
         }
     }
     private fun settings() {
@@ -321,37 +345,14 @@ class MainActivity : ComponentActivity() {
                 override fun onStartTrackingTouch(s: SeekBar?){}; override fun onStopTrackingTouch(s: SeekBar?){}
             }); box.addView(this) }
         }
-        val c=slider("Model güven eşiği (%)",(confidence*100).roundToInt(),90,15)
+        val c=slider("Tanıma güveni (%)",(confidence*100).roundToInt(),90,15)
         val t=slider("Zemin kontrast eşiği",threshold,150,10)
-        val a=slider("Asgari parça alanı (piksel)",minArea,500,3)
+        val a=slider("En küçük parça alanı (piksel)",minArea,500,3)
+        box.addView(text("Bu değer, küçük nesne sayımında kaç pikselden daha küçük lekelerin/gürültünün sayılmayacağını belirler. Küçük boncuk için azaltın; toz ve gölge yanlış sayılıyorsa artırın.",11,muted))
         val auto=CheckBox(this).apply { text="Değişiklikte otomatik sesli oku"; isChecked=speakAuto }; box.addView(auto)
         AlertDialog.Builder(this).setTitle("Algılama ayarları").setView(box).setPositiveButton("Uygula") { _,_->
             label=name.text.toString().trim().take(40).ifBlank{"Nesne"}; confidence=(c.progress+15)/100f; threshold=t.progress+10; minArea=a.progress+3; speakAuto=auto.isChecked
         }.setNegativeButton("Vazgeç",null).show()
-    }
-    private fun modelMenu() {
-        AlertDialog.Builder(this).setTitle("Nesne modeli").setMessage("Standart model 80 COCO sınıfını tanır. Halı, terlik, boncuk ve kalem gibi yeni sınıflar için dışarıda eğitilmiş, etiket metadata'lı uyumlu TFLite nesne algılama modeli içe aktarılabilir. Telefonda model eğitimi yapılmaz.")
-            .setPositiveButton("Model seç") { _,_-> modelPicker.launch("*/*") }
-            .setNeutralButton("Standart modele dön") { _,_-> stopSource(); worker.execute {
-                detector?.close(); detector=null; modelFile.delete()
-                runOnUiThread { toast("Standart model etkin"); startCamera() }
-            }}.setNegativeButton("Kapat",null).show()
-    }
-    private fun importModel(uri: Uri) {
-        stopSource(); status.text="Özel model doğrulanıyor…"
-        worker.execute {
-            val tmp=File(filesDir,"validate.tflite")
-            try {
-                contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { out ->
-                    val buffer=ByteArray(65536); var total=0L
-                    while(true) { val n=input.read(buffer); if(n<0) break; total+=n; require(total<=100L*1024*1024){"Model 100 MB sınırını aşıyor"}; out.write(buffer,0,n) }
-                }} ?: error("Dosya açılamadı")
-                val candidate=createDetector(tmp)
-                try { check(tmp.renameTo(modelFile)) {"Model kaydedilemedi"} } catch(e: Exception) { candidate.close(); throw e }
-                detector?.close(); detector=candidate
-                runOnUiThread { toast("Özel model etkin"); startCamera() }
-            } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) } finally { tmp.delete() }
-        }
     }
     private fun speak(manual: Boolean) {
         if (speech == null) {
@@ -394,43 +395,172 @@ class MainActivity : ComponentActivity() {
             catch (e: Exception) { Log.w("AkilliKamera","Sesli okuma",e); if(manual) toast("Sesli okuma başarısız") }
         }
     }
-    private fun csvQuote(value: String): String {
-        val clean=if(value.firstOrNull() in listOf('=','+','-','@','\t','\r')) "'"+value else value
-        return "\"" + clean.replace("\"","\"\"") + "\""
+    private fun toggleRecording() {
+        if(history.recording){finishRecording();toast("Kayıt tamamlandı");return}
+        try{
+            history.start(findings.map{it.name})
+            if(live){recordButton.text="Kaydı Bitir";recordButton.setTextColor(0xffb91c1c.toInt());toast("Kayıt başladı; her isim bir kez yazılacak")}
+            else if(lastFrame!=null){finishRecording();toast("Fotoğraf/görüntü kaydedildi")}
+            else{finishRecording();toast("Önce kamera veya fotoğrafı açın")}
+        }catch(e:Exception){finishRecording();toast("Kayıt hatası: ${e.message}")}
     }
-    private fun csvRows(): String {
-        val date=SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.US).format(Date())
-        val items=if(mode==2) passages.entries.map{(n,p)->listOf(date,currentSource,"Geçiş",n,(p.forward+p.backward).toString(),p.forward.toString(),p.backward.toString())}
-            else findings.groupingBy{it.name}.eachCount().entries.map{(n,c)->listOf(date,currentSource,if(mode==1)"Küçük nesne" else "Nesne",n,c.toString(),"","")}
-        return items.joinToString("\r\n"){it.joinToString(";"){v->csvQuote(v)}}.let{if(it.isEmpty()) "" else it+"\r\n"}
+    private fun finishRecording(){
+        if(::history.isInitialized && history.recording)history.stop()
+        if(::recordButton.isInitialized){recordButton.text="Kaydet";recordButton.setTextColor(blue)}
     }
-    private val csvHeader="Tarih;Kaynak;Mod;Nesne;Adet;Sağa;Sola\r\n"
-    private fun saveHistory() {
-        val rows=csvRows()
-        if(rows.isEmpty()){toast("Kaydedilecek sayım yok");return}
-        try { if(!historyFile.exists()) historyFile.writeText(csvHeader); historyFile.appendText(rows); toast("Sayım kaydedildi") } catch(e: Exception){ toast("Kayıt hatası: ${e.message}") }
+    private fun showHistory(){
+        val names=history.names()
+        val list=ListView(this)
+        list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,if(names.isEmpty())listOf("Henüz kayıt yok.")else names)
+        AlertDialog.Builder(this).setTitle("Geçmiş").setView(list)
+            .setNeutralButton("Temizle"){_,_->AlertDialog.Builder(this).setMessage("Tüm geçmiş silinsin mi?").setPositiveButton("Sil"){_,_->finishRecording();history.clear();toast("Geçmiş silindi")}.setNegativeButton("Vazgeç",null).show()}
+            .setPositiveButton("Kapat",null).show()
     }
-    private fun showHistory() {
-        val content=if(historyFile.exists()) historyFile.readLines().drop(1).takeLast(100).joinToString("\n") else "Henüz kayıt yok."
-        AlertDialog.Builder(this).setTitle("Sayım geçmişi (son 100 satır)").setMessage(content)
-            .setNeutralButton("Temizle"){_,_->AlertDialog.Builder(this).setMessage("Tüm sayım geçmişi silinsin mi?").setPositiveButton("Sil"){_,_->historyFile.delete();toast("Geçmiş silindi")}.setNegativeButton("Vazgeç",null).show()}.setPositiveButton("Kapat",null).show()
-    }
-    private fun exportHistory() {
-        AlertDialog.Builder(this).setTitle("Excel uyumlu CSV").setItems(arrayOf("Anlık sayım","Kayıtlı geçmiş")){_,which->
-            pendingExport="\uFEFF"+if(which==0) csvHeader+csvRows() else if(historyFile.exists()) historyFile.readText() else csvHeader
-            exportPicker.launch("Akilli-Kamera-Sayim.csv")
+    private fun exportHistory(){
+        val names=history.names()
+        if(names.isEmpty()){toast("Önce Kaydet ile geçmiş oluşturun");return}
+        pendingExport=names
+        AlertDialog.Builder(this).setTitle("Geçmişi dışarı aktar").setItems(arrayOf("Excel (.xlsx)","PDF (.pdf)")){_,i->
+            if(i==0)xlsxPicker.launch("Akilli-Kamera-Gecmis.xlsx") else pdfPicker.launch("Akilli-Kamera-Gecmis.pdf")
         }.show()
+    }
+    private fun writeReport(uri:Uri,pdf:Boolean,names:List<String>){
+        worker.execute{
+            try{ contentResolver.openOutputStream(uri)?.use{out->if(pdf)ReportWriter.pdf(out,names)else ReportWriter.xlsx(out,names)}?:error("Dosya açılamadı")
+                runOnUiThread{toast("Rapor kaydedildi")}
+            }catch(e:Exception){runOnUiThread{toast("Rapor oluşturulamadı: ${e.message}")}}
+        }
+    }
+    private fun enrollmentMenu(){
+        val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(12),dp(8),dp(12),dp(8))}
+        val list=enrollments.all()
+        box.addView(text("${list.size}/${EnrollmentStore.MAX_RECORDS} kayıt • Her kayıtta en fazla ${EnrollmentStore.MAX_SAMPLES} örnek",12,muted))
+        val description=if(list.isEmpty())"Tanıtılmış kişi veya nesne yok." else list.joinToString("\n"){"${it.name}  •  ${if(it.type==Enrollment.FACE)"Kişi" else "Nesne"} (${it.samples.size} örnek)"}
+        val sc=ScrollView(this).apply{addView(text(description,15,ink));layoutParams=LinearLayout.LayoutParams(-1,dp(180))}
+        box.addView(sc)
+        val dialog=AlertDialog.Builder(this).setTitle("Tanıt").setView(box).setPositiveButton("Kapat",null).create()
+        box.addView(buttons("Ekle" to {dialog.dismiss();chooseType()},"Düzelt" to {dialog.dismiss();chooseEntry(false)},"Sil" to {dialog.dismiss();chooseEntry(true)}))
+        box.addView(buttons("İçeri aktar" to {dialog.dismiss();restorePicker.launch("*/*")},"Dışarı aktar" to {dialog.dismiss();exportEnrollments()}))
+        box.addView(text("Yalnızca izinli kişi fotoğraflarını tanıtın. Sonuç benzerlik tahminidir; kimlik doğrulama yerine geçmez.",11,muted))
+        dialog.show()
+    }
+    private fun chooseType(){
+        if(enrollments.all().size>=EnrollmentStore.MAX_RECORDS){toast("Tanıt kayıt sınırına ulaşıldı");return}
+        AlertDialog.Builder(this).setTitle("Tanıtılacak tür").setItems(arrayOf("Kişi","Nesne")){_,i->chooseEnrollmentSource(EnrollRequest(if(i==0)Enrollment.FACE else Enrollment.OBJECT))}.show()
+    }
+    private fun chooseEntry(delete:Boolean){
+        val all=enrollments.all()
+        if(all.isEmpty()){toast("Tanıt kaydı yok");return}
+        AlertDialog.Builder(this).setTitle(if(delete)"Silinecek kayıt" else "Düzeltilecek kayıt")
+            .setItems(all.map{it.name+" • "+if(it.type==Enrollment.FACE)"Kişi" else "Nesne"}.toTypedArray()){_,i->
+                val e=all[i]
+                if(delete) AlertDialog.Builder(this).setMessage("${e.name} kaydı silinsin mi?").setPositiveButton("Sil"){_,_->
+                    try{enrollments.save(enrollments.all().filter{it.id!=e.id});toast("Kayıt silindi");enrollmentMenu()}catch(x:Exception){toast("Silinemedi")}
+                }.setNegativeButton("Vazgeç",null).show()
+                else AlertDialog.Builder(this).setTitle(e.name).setItems(arrayOf("Adı düzelt","Yeni örnek fotoğraf ekle")){_,which->
+                    if(which==0)renameEntry(e)else if(e.samples.size>=EnrollmentStore.MAX_SAMPLES)toast("Bu kayıt en fazla ${EnrollmentStore.MAX_SAMPLES} örnek alabilir")else chooseEnrollmentSource(EnrollRequest(e.type,e))
+                }.show()
+            }.show()
+    }
+    private fun renameEntry(entry:Enrollment){
+        val field=EditText(this).apply{setSingleLine(true);setText(entry.name)}
+        val dialog=AlertDialog.Builder(this).setTitle("Adı düzelt").setView(field).setPositiveButton("Kaydet",null).setNegativeButton("Vazgeç",null).create()
+        dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val name=field.text.toString().trim().take(80)
+            if(name.isBlank() || name.any{it.isISOControl()}){field.error="Geçerli ad yazın";return@setOnClickListener}
+            try{enrollments.save(enrollments.all().map{if(it.id==entry.id)it.copy(name=name)else it});dialog.dismiss();enrollmentMenu()}catch(e:Exception){toast("Ad kaydedilemedi")}
+        }};dialog.show()
+    }
+    private fun chooseEnrollmentSource(request:EnrollRequest){
+        enrollRequest=request
+        val options=mutableListOf("Galeriden fotoğraf seç","Kamera ile fotoğraf çek")
+        if(lastFrame?.isRecycled==false)options.add("Ekrandaki mevcut görüntüyü kullan")
+        AlertDialog.Builder(this).setTitle(if(request.type==Enrollment.FACE)"Tek ve net yüz fotoğrafı" else "Tek nesneyi ortalayın")
+            .setItems(options.toTypedArray()){_,i->
+                when(i){
+                    0->enrollPhotoPicker.launch("image/*")
+                    1->{finishRecording();stopSource();if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)launchEnrollmentCamera()
+                        else{awaitingCapturePermission=true;cameraPermission.launch(Manifest.permission.CAMERA)}}
+                    else->lastFrame?.takeUnless{it.isRecycled}?.copy(Bitmap.Config.ARGB_8888,false)?.let{confirmEnrollment(it)}
+                }
+            }.show()
+    }
+    private fun launchEnrollmentCamera(){try{capturePicker.launch(null)}catch(e:Exception){toast("Kamera açılamadı, galeriden fotoğraf seçin")}}
+    private fun confirmEnrollment(bitmap:Bitmap){
+        val request=enrollRequest?:return
+        val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(4),dp(16),dp(4))}
+        val preview=ImageView(this).apply{setImageBitmap(bitmap);scaleType=ImageView.ScaleType.FIT_CENTER}
+        box.addView(preview,LinearLayout.LayoutParams(-1,dp(180)))
+        val field=EditText(this).apply{setSingleLine(true);hint=if(request.type==Enrollment.FACE)"Örn. Yusuf OLGUN" else "Örn. Mavi kalem";setText(request.existing?.name.orEmpty());isEnabled=request.existing==null}
+        box.addView(field)
+        val consent=CheckBox(this).apply{text="Bu kişinin tanıtılmasına izni var";visibility=if(request.type==Enrollment.FACE)View.VISIBLE else View.GONE}
+        box.addView(consent)
+        val dialog=AlertDialog.Builder(this).setTitle("Fotoğrafı tanıt").setView(box).setPositiveButton("Kaydet",null).setNegativeButton("Vazgeç",null).create()
+        dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            val name=field.text.toString().trim().take(80)
+            if(name.isBlank() || name.any{it.isISOControl()}){field.error="Ad gerekli";return@setOnClickListener}
+            if(request.type==Enrollment.FACE && !consent.isChecked){toast("Kişi iznini onaylayın");return@setOnClickListener}
+            val owned=bitmap.copy(Bitmap.Config.ARGB_8888,false)?:return@setOnClickListener
+            dialog.dismiss();finishRecording();stopSource();status.text="Tanıt örneği hazırlanıyor…"
+            worker.execute{
+                try{
+                    val detected=if(request.type==Enrollment.OBJECT)detector?.find(owned,confidence).orEmpty()else emptyList()
+                    val sample=personalEngine().sample(owned,request.type,detected)
+                    val all=enrollments.all()
+                    val entry=request.existing
+                    val updated=if(entry==null)all+Enrollment(name=name,type=request.type,samples=listOf(sample))else all.map{if(it.id==entry.id)it.copy(samples=(it.samples+listOf(sample)).take(EnrollmentStore.MAX_SAMPLES))else it}
+                    enrollments.save(updated)
+                    runOnUiThread{status.text="Tanıtıldı: $name • Kamerayı açın";toast("Tanıt kaydı oluşturuldu");enrollmentMenu()}
+                }catch(e:Exception){runOnUiThread{status.text="Tanıt başarısız";toast(e.message?:"Fotoğraf işlenemedi")}}
+                catch(e:LinkageError){runOnUiThread{status.text="Tanıt kütüphanesi yüklenemedi";toast("Bu cihazda tanıt motoru kullanılamıyor")}}
+                finally{owned.recycle()}
+            }
+        }};dialog.show()
+    }
+    private fun passwordDialog(title:String,onPassword:(CharArray)->Unit){
+        val field=EditText(this).apply{setSingleLine(true);inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;hint="En az 8 karakter"}
+        val dialog=AlertDialog.Builder(this).setTitle(title).setMessage("Kişi ve nesne eşleşme yedeği şifreli olarak saklanır. Parolanızı unutmayın.").setView(field).setPositiveButton("Devam",null).setNegativeButton("Vazgeç",null).create()
+        dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+            if(field.text.length<8){field.error="En az 8 karakter";return@setOnClickListener}
+            val pass=field.text.toString().toCharArray();field.text.clear();dialog.dismiss();onPassword(pass)
+        }};dialog.show()
+    }
+    private fun exportEnrollments(){
+        if(enrollments.all().isEmpty()){toast("Dışarı aktarılacak tanıt kaydı yok");return}
+        passwordDialog("Yedek parolası"){pass->worker.execute{
+            try{val data=enrollments.encrypt(pass);runOnUiThread{pendingBackup=data;backupPicker.launch("SmartCam-Tanit.smartcam")}}
+            catch(e:Exception){runOnUiThread{toast("Yedek oluşturulamadı: ${e.message}")}}finally{pass.fill('\u0000')}
+        }}
+    }
+    private fun importEnrollments(uri:Uri){
+        passwordDialog("Yedek parolasını girin"){pass->worker.execute{
+            try{
+                val incoming=contentResolver.openInputStream(uri)?.use{enrollments.decrypt(it,pass)}?:error("Dosya açılamadı")
+                runOnUiThread{
+                    AlertDialog.Builder(this).setTitle("Tanıt kayıtlarını içeri aktar").setMessage("${incoming.size} kayıt bulundu. Aynı kimlikli kayıtlar güncellenecek, diğerleri korunacak.")
+                        .setPositiveButton("İçeri aktar"){_,_->try{
+                            val merged=(enrollments.all()+incoming).associateBy{it.id}.values.toList()
+                            enrollments.save(merged);toast("Tanıt kayıtları içeri aktarıldı");enrollmentMenu()
+                        }catch(e:Exception){toast(e.message?:"İçeri aktarma başarısız")}}.setNegativeButton("Vazgeç",null).show()
+                }
+            }catch(e:Exception){runOnUiThread{toast("Yedek açılamadı: parola veya dosya hatalı")}}
+            finally{pass.fill('\u0000')}
+        }}
     }
     private fun toast(s: String) { Toast.makeText(this,s,Toast.LENGTH_SHORT).show() }
     private fun reportError(e: Throwable) {
         Log.e("AkilliKamera", "Kamera veya model hatası", e)
         runOnUiThread { if(!isDestroyed) {
             if(live) stopSource()
+            finishRecording()
             status.text="Analiz hatası: ${e.javaClass.simpleName} • ${e.message?.take(100).orEmpty()}"
         } }
     }
+    override fun onStop() {
+        finishRecording();super.onStop()
+    }
     override fun onDestroy() {
-        stopSource(); worker.execute { detector?.close(); detector=null }; worker.shutdown()
+        finishRecording();stopSource(); worker.execute { detector?.close(); detector=null;personal?.close();personal=null }; worker.shutdown()
         try { speech?.stop(); speech?.shutdown() } catch(e: Exception) { Log.w("AkilliKamera","Ses motoru kapatma",e) }
         speech=null; super.onDestroy()
     }
@@ -447,7 +577,7 @@ class MainActivity : ComponentActivity() {
             val bitmap=frame
             if(bitmap==null || bitmap.isRecycled) {
                 paint.color=Color.WHITE; paint.textSize=dp(14).toFloat(); paint.style=Paint.Style.FILL; paint.textAlign=Paint.Align.CENTER
-                canvas.drawText("Kamera / fotoğraf / video",width/2f,height/2f,paint); paint.textAlign=Paint.Align.LEFT
+                canvas.drawText("Kamera / fotoğraf",width/2f,height/2f,paint); paint.textAlign=Paint.Align.LEFT
                 return
             }
             val s=min(width.toFloat()/bitmap.width,height.toFloat()/bitmap.height)
@@ -462,7 +592,7 @@ class MainActivity : ComponentActivity() {
                 paint.style=Paint.Style.FILL; paint.textSize=dp(11).toFloat()
                 val y=max(dest.top+dp(15),r.top)
                 val right=min(dest.right,r.left+paint.measureText(label)+dp(7))
-                canvas.drawRect(r.left,y-dp(15),right,y,paint); paint.color=Color.BLACK
+                paint.color=Color.WHITE;canvas.drawRect(r.left,y-dp(15),right,y,paint);paint.color=0xff22c55e.toInt();paint.style=Paint.Style.STROKE;canvas.drawRect(r.left,y-dp(15),right,y,paint);paint.style=Paint.Style.FILL;paint.color=Color.BLACK
                 canvas.drawText(label,r.left+dp(3),y-dp(3),paint)
             }
             if(crossing){paint.color=0xffef4444.toInt();paint.strokeWidth=dp(3).toFloat();canvas.drawLine(dest.left+position*w,dest.top,dest.left+position*w,dest.bottom,paint)}
