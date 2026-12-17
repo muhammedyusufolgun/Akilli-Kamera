@@ -6,6 +6,26 @@ data class Finding(val name: String, val confidence: Float?, val l: Float, val t
     val x get() = (l+r)/2
     val y get() = (t+b)/2
 }
+/** Independent switches allow recognition, small-part counting and crossing simultaneously. */
+data class DetectionModes(val recognize:Boolean=true,val small:Boolean=false,val crossing:Boolean=false) {
+    val any get()=recognize||small||crossing
+    fun toggle(index:Int)=when(index){0->copy(recognize=!recognize);1->copy(small=!small);2->copy(crossing=!crossing);else->this}
+}
+fun overlap(a:Finding,b:Finding):Float {
+    val intersection=(min(a.r,b.r)-max(a.l,b.l)).coerceAtLeast(0f)*(min(a.b,b.b)-max(a.t,b.t)).coerceAtLeast(0f)
+    val areaA=(a.r-a.l)*(a.b-a.t);val areaB=(b.r-b.l)*(b.b-b.t)
+    return if(areaA+areaB-intersection>0) intersection/(areaA+areaB-intersection) else 0f
+}
+fun combineFindings(recognized:List<Finding>,small:List<Finding>):List<Finding> =
+    recognized+small.filter{ candidate->recognized.none{ known->overlap(candidate,known)>.35f } }
+fun mergeDetections(items:List<Finding>):List<Finding> {
+    val result=mutableListOf<Finding>()
+    for(f in items.sortedByDescending{it.confidence?:0f}) {
+        if(f.r<=f.l || f.b<=f.t || f.name.isBlank() || f.name=="???")continue
+        if(result.none{overlap(it,f)>.65f || (it.name==f.name && overlap(it,f)>.4f)}) result.add(f)
+    }
+    return result
+}
 data class Passage(val forward: Int = 0, val backward: Int = 0)
 class CrossingCounter {
     private data class Track(var finding: Finding, var last: Long, var side: Int)
@@ -102,7 +122,7 @@ object TurkishLabels {
         "oven" to "Fırın", "toaster" to "Ekmek kızartıcı", "sink" to "Lavabo", "refrigerator" to "Buzdolabı",
         "book" to "Kitap", "clock" to "Saat", "vase" to "Vazo", "scissors" to "Makas",
         "teddy bear" to "Oyuncak ayı", "hair drier" to "Saç kurutucu", "toothbrush" to "Diş fırçası",
-        "doormat" to "Paspas", "rug" to "Halı", "carpet" to "Halı", "sandal" to "Sandalet", "running shoe" to "Spor ayakkabı", "ballpoint" to "Tükenmez kalem", "fountain pen" to "Dolma kalem", "pencil box" to "Kalem kutusu", "slipper" to "Terlik", "bead" to "Boncuk", "pencil" to "Kalem", "pen" to "Kalem"
+        "bath towel" to "Havlu", "handkerchief" to "Mendil", "pillow" to "Yastık", "quilt" to "Yorgan", "notebook" to "Defter", "desktop computer" to "Masaüstü bilgisayar", "computer keyboard" to "Klavye", "coffee mug" to "Kupa", "water bottle" to "Su şişesi", "doormat" to "Paspas", "rug" to "Halı", "carpet" to "Halı", "sandal" to "Sandalet", "running shoe" to "Spor ayakkabı", "ballpoint" to "Tükenmez kalem", "fountain pen" to "Dolma kalem", "pencil box" to "Kalem kutusu", "slipper" to "Terlik", "bead" to "Boncuk", "pencil" to "Kalem", "pen" to "Kalem"
     )
     fun translate(name: String) = labels[name.lowercase().trim().replace('_',' ')] ?: labels[name.substringBefore(",").lowercase().trim().replace('_',' ')] ?: name.substringBefore(",")
 }

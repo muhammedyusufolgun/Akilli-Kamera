@@ -36,8 +36,16 @@ class MainActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var results: TextView
     private lateinit var summary: TextView
-    private lateinit var details: TextView
-    private lateinit var scroll: ScrollView
+        private lateinit var resultScroll: ScrollView
+    private lateinit var previewBox: FrameLayout
+    private lateinit var header: TextView
+    private lateinit var signature: TextView
+    private lateinit var modeButtons: List<Button>
+    private lateinit var cameraButton: Button
+    private lateinit var freezeButton: Button
+    private var expanded=false
+    private var historyAdapter: ArrayAdapter<String>?=null
+    private var historyDialog: AlertDialog?=null
     private var speech: TextToSpeech? = null
     private var initializingSpeech = false
     private var speechReady = false
@@ -48,12 +56,15 @@ class MainActivity : ComponentActivity() {
     @Volatile private var generation = 0
     @Volatile private var live = false
     private var lastAnalyzedTime=0L
-    @Volatile private var mode = 0
-    @Volatile private var line = .5f
+    private var sourceRequest=0
+    private var resumeRecording=false
+    @Volatile private var modes = DetectionModes()
+    private val activeColor = 0xffbae6fd.toInt()
+        @Volatile private var line = .5f
     @Volatile private var label = "Nesne"
     @Volatile private var threshold = 50
     @Volatile private var minArea = 12
-    @Volatile private var confidence = .45f
+    @Volatile private var confidence = .30f
     private var front = false
     private var findings = emptyList<Finding>()
     private var passages = emptyMap<String, Passage>()
@@ -109,7 +120,7 @@ class MainActivity : ComponentActivity() {
         history=NameHistory(this)
         enrollments=EnrollmentStore(this)
         buildUi()
-        status.text = "Hazır • Kamera veya Fotoğraf seçin"
+        status.text = "Hazır • Kamera veya fotoğraf açın"
     }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
     private fun text(value: String, size: Int = 15, color: Int=ink, bold: Boolean=false) = TextView(this).apply {
@@ -120,105 +131,141 @@ class MainActivity : ComponentActivity() {
         setColor(color); cornerRadius=dp(8).toFloat(); if (stroke!=0) setStroke(dp(1),stroke)
     }
     private fun button(title: String, action: ()->Unit) = Button(this).apply {
-        text=title; isAllCaps=false; textSize=13f; setTextColor(blue); background=rounded(Color.WHITE,0xffcbd5e1.toInt())
-        minHeight=dp(42); minimumHeight=dp(42); setPadding(dp(8),dp(6),dp(8),dp(6))
+        text=title; isAllCaps=false; textSize=12f; setTextColor(blue); background=rounded(Color.WHITE,0xffcbd5e1.toInt())
+        minHeight=0; minimumHeight=0; minWidth=0; minimumWidth=0
+        setPadding(dp(2),dp(2),dp(2),dp(2))
+        maxLines=2; gravity=Gravity.CENTER
+        stateListAnimator=null
         setOnClickListener { action() }
     }
     private fun buttons(vararg entries: Pair<String,()->Unit>) = LinearLayout(this).apply {
         orientation=LinearLayout.HORIZONTAL
-        entries.forEach { (name,action) -> addView(button(name,action),LinearLayout.LayoutParams(0,dp(44),1f).apply { setMargins(dp(2),dp(3),dp(2),dp(3)) }) }
+        entries.forEach { (name,action) -> addView(button(name,action),LinearLayout.LayoutParams(0,dp(42),1f).apply { setMargins(dp(2),dp(2),dp(2),dp(2)) }) }
+    }
+    private fun selected(button:Button, enabled:Boolean) {
+        if(button.isSelected==enabled) return
+        button.isSelected=enabled
+        button.background=rounded(if(enabled) activeColor else Color.WHITE,if(enabled) blue else 0xffcbd5e1.toInt())
+        button.setTextColor(if(enabled) 0xff075985.toInt() else blue)
+    }
+    private fun updateButtons() {
+        if(::modeButtons.isInitialized) {
+            listOf(modes.recognize,modes.small,modes.crossing).forEachIndexed { i,active -> selected(modeButtons[i],active) }
+        }
+        if(::cameraButton.isInitialized) selected(cameraButton,live)
+        if(::freezeButton.isInitialized) selected(freezeButton,!live && lastFrame!=null)
+        if(::recordButton.isInitialized) {
+            recordButton.text=if(history.recording) "Kaydı Bitir" else "Kaydet"
+            selected(recordButton,history.recording)
+        }
+    }
+    private fun toggleMode(index:Int) {
+        modes=modes.toggle(index)
+        generation++
+        val snapshot=modes
+        if(index==2) { passages=emptyMap(); worker.execute{counter.reset()} }
+        else worker.execute{counter.discardTracks()}
+        findings=emptyList()
+        surface.setFrame(lastFrame,emptyList(),snapshot.crossing,line)
+        refresh(); updateButtons()
+        if(!live) reanalyzeStill()
+    }
+    private fun reanalyzeStill() {
+        val frame=lastFrame?.takeUnless{it.isRecycled}?.copy(Bitmap.Config.ARGB_8888,false)?:return
+        val token=generation
+        worker.execute { try{processFrame(frame,token,SystemClock.elapsedRealtime(),false)}catch(e:Exception){reportError(e)}catch(e:LinkageError){reportError(e)} }
     }
     private fun buildUi() {
-        root = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(bg); setPadding(dp(8),dp(4),dp(8),dp(4)) }
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, inset ->
-            val bars = inset.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            v.setPadding(dp(8)+bars.left,dp(4)+bars.top,dp(8)+bars.right,dp(4)+bars.bottom)
-            inset
+        root=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setBackgroundColor(bg);setPadding(dp(6),dp(3),dp(6),dp(3)) }
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v,inset ->
+            val bars=inset.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            v.setPadding(dp(6)+bars.left,dp(3)+bars.top,dp(6)+bars.right,dp(3)+bars.bottom);inset
         }
-        val header=text("Akıllı Kamera",24,Color.WHITE,true).apply {
+        header=text("Akıllı Kamera",23,Color.WHITE,true).apply {
             gravity=Gravity.CENTER;setBackgroundColor(Color.BLACK)
             contentDescription="Akıllı Kamera — ekrandaki görüntüyü temizle"
-            setOnClickListener { clearDisplay() }
-            setPadding(dp(6),dp(10),dp(6),dp(10))
+            setOnClickListener { clearDisplay() };setPadding(dp(4),dp(6),dp(4),dp(6))
         }
         root.addView(header,LinearLayout.LayoutParams(-1,-2))
-        status = text("Kamera hazırlanıyor…",12,muted)
+        status=text("Hazır",11,muted).apply { setSingleLine(true);ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(dp(3),dp(2),dp(3),dp(2)) }
         root.addView(status)
         body=LinearLayout(this)
-        root.addView(body, LinearLayout.LayoutParams(-1,0,1f))
-        surface=FrameView(this).apply { setBackgroundColor(0xff0f172a.toInt()) }
-        panel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(4),dp(4),dp(4),dp(4)) }
-        scroll=ScrollView(this).apply { isFillViewport=true; addView(panel) }
-        val modes = Spinner(this)
-        modes.adapter = ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,listOf("Nesne tanıma", "Küçük nesne sayma", "Hareket / geçiş sayacı"))
-        panel.addView(modes,LinearLayout.LayoutParams(-1,dp(48)))
-        // Listener can run during initial layout. Initialize all referenced views first.
-        val modeListener = object: AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-            override fun onItemSelected(parent: AdapterView<*>?,view: View?,position: Int,id: Long) {
-                if(mode != position) {
-                    mode=position; generation++; passages=emptyMap(); findings=emptyList()
-                    worker.execute { counter.reset() }
-                    surface.setFrame(lastFrame,emptyList(),mode==2,line); refresh()
-                    status.text=if(live) "Canlı kamera • ${modes.selectedItem}" else "Mod seçildi • Kamerayı veya dosyayı açın"
-                }
-                details.text=when(position) {
-                    1 -> "Düz ve tek renkli zeminde parçaları ayırın. Ayarlar'dan nesne adını, kontrastı ve en küçük parça boyutunu seçin."
-                    2 -> "Sabit kamera kullanın. Kırmızı çizgiye dokunarak yerini değiştirin. Geçişler iki yönde sayılır."
-                    else -> "Nesne tanıma, hazır modeller ve Tanıt kayıtlarıyla çalışır. Yukarıdaki başlığa dokunarak görüntüyü temizleyin."
-                }
+        root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        surface=FrameView(this).apply { setBackgroundColor(0xff0f172a.toInt());contentDescription="Kamera görüntüsü. Büyütmek veya küçültmek için çift dokunun." }
+        previewBox=FrameLayout(this).apply {
+            addView(surface,FrameLayout.LayoutParams(-1,-1))
+            val flip=ImageButton(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_flip_camera)
+                setPadding(dp(8),dp(8),dp(8),dp(8));scaleType=ImageView.ScaleType.FIT_CENTER
+                background=rounded(0xe6ffffff.toInt(),0xffcbd5e1.toInt())
+                contentDescription="Kamera çevir"
+                setOnClickListener { front=!front; startCamera(preserveSession=true) }
             }
+            addView(flip,FrameLayout.LayoutParams(dp(42),dp(42),Gravity.TOP or Gravity.END).apply {setMargins(dp(6),dp(6),dp(6),dp(6))})
         }
-        panel.addView(buttons("Kamera" to { startCamera() },"Kamera çevir" to { front=!front; startCamera() },"Dondur" to { finishRecording();stopSource(); status.text="Görüntü donduruldu" }))
-        panel.addView(buttons("Fotoğraf" to { photoPicker.launch("image/*") },"Tanıt" to { enrollmentMenu() },"Ayarlar" to { settings() }))
-        summary=text("Toplam: 0 nesne",22,blue,true)
+        panel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;setPadding(0,dp(2),0,0) }
+        val modeRow=buttons("Nesne / Kişi" to {toggleMode(0)},"Küçük nesne" to {toggleMode(1)},"Hareket / Geçiş" to {toggleMode(2)})
+        modeButtons=(0..2).map{modeRow.getChildAt(it) as Button}
+        panel.addView(modeRow)
+        val sourceRow=buttons("Kamera" to {startCamera()},"Dondur" to {finishRecording();stopSource();status.text="Görüntü donduruldu";updateButtons()},"Fotoğraf" to {photoPicker.launch("image/*")} )
+        cameraButton=sourceRow.getChildAt(0) as Button;freezeButton=sourceRow.getChildAt(1) as Button
+        panel.addView(sourceRow)
+        panel.addView(buttons("Tanıt" to {enrollmentMenu()},"Ayarlar" to {settings()},"Sıfırla" to {resetCounts()}))
+        summary=text("Toplam: 0 nesne",16,blue,true).apply{setPadding(dp(3),dp(2),dp(3),dp(2));maxLines=2}
         panel.addView(summary)
-        results=text("Henüz nesne tespit edilmedi.",15,ink)
-        results.setBackground(rounded(Color.WHITE,0xffe2e8f0.toInt()))
-        panel.addView(results)
-        details=text("Nesne tanıma, hazır modeller ve Tanıt kayıtlarıyla çalışır. Yukarıdaki başlığa dokunarak görüntüyü temizleyin.",12,muted)
-        panel.addView(details)
-        val recordRow=buttons("Sesli oku" to { speak(true) },"Kaydet" to { toggleRecording() },"Sıfırla" to { resetCounts() })
+        results=text("Henüz nesne tespit edilmedi.",13,ink)
+        resultScroll=ScrollView(this).apply {isFillViewport=true;setBackground(rounded(Color.WHITE,0xffe2e8f0.toInt()));addView(results,ScrollView.LayoutParams(-1,-2))}
+        panel.addView(resultScroll,LinearLayout.LayoutParams(-1,0,1f))
+        // Keep the lower controls and signature visible; only the results list scrolls.
+        val recordRow=buttons("Sesli oku" to {speak(true)},"Kaydet" to {toggleRecording()},"Geçmiş" to {showHistory()},"Dışarı aktar" to {exportHistory()})
         recordButton=recordRow.getChildAt(1) as Button
         panel.addView(recordRow)
-        panel.addView(buttons("Geçmiş" to { showHistory() },"Dışarı aktar" to { exportHistory() }))
-        panel.addView(text("Çevrimdışı • Görüntüler telefonda işlenir",11,muted))
-        layoutBody()
-        modes.onItemSelectedListener = modeListener
-        setContentView(root)
+        signature=text("Muhammed Yusuf OLGUN",11,muted).apply{gravity=Gravity.CENTER;setPadding(0,dp(2),0,dp(2))}
+        root.addView(signature,LinearLayout.LayoutParams(-1,-2))
+        layoutBody();setContentView(root);updateButtons()
     }
     private fun layoutBody() {
         body.removeAllViews()
+        header.visibility=if(expanded)View.GONE else View.VISIBLE
+        status.visibility=if(expanded)View.GONE else View.VISIBLE
+        signature.visibility=if(expanded)View.GONE else View.VISIBLE
         val landscape=resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE
         body.orientation=if(landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        if(landscape) {
-            body.addView(surface,LinearLayout.LayoutParams(0,-1,1.2f))
-            body.addView(scroll,LinearLayout.LayoutParams(0,-1,1f))
+        if(expanded) body.addView(previewBox,LinearLayout.LayoutParams(-1,-1))
+        else if(landscape) {
+            body.addView(previewBox,LinearLayout.LayoutParams(0,-1,1.2f))
+            body.addView(panel,LinearLayout.LayoutParams(0,-1,1f))
         } else {
-            body.addView(surface,LinearLayout.LayoutParams(-1,0,1.1f))
-            body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+            // Controls have fixed compact heights; the camera and results share remaining space.
+            body.addView(previewBox,LinearLayout.LayoutParams(-1,0,1.7f))
+            val controlsHeight=(resources.configuration.screenHeightDp*.42f).roundToInt().coerceIn(255,340)
+            body.addView(panel,LinearLayout.LayoutParams(-1,dp(controlsHeight)))
         }
     }
+    private fun toggleExpanded() { expanded=!expanded;layoutBody() }
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         layoutBody()
         analysis?.targetRotation = window.decorView.display?.rotation ?: Surface.ROTATION_0
         worker.execute { counter.discardTracks() }
     }
-    private fun startCamera() {
+    private fun startCamera(preserveSession:Boolean=false) {
         if (ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
             cameraPermission.launch(Manifest.permission.CAMERA); return
         }
+        if(!preserveSession && live) return
+        val continuing=preserveSession && live
         stopSource()
-        val token=generation
-        currentSource="Kamera"; live=true
-        findings=emptyList();lastFrame=null;surface.setFrame(null,emptyList(),mode==2,line);refresh()
+        if(!continuing) beginRecording(emptyList())
+        val token=sourceRequest
+        currentSource="Kamera"; live=true;updateButtons()
+        findings=emptyList();lastFrame=null;surface.setFrame(null,emptyList(),modes.crossing,line);refresh()
         status.text="Kamera açılıyor…"
         val future=try { ProcessCameraProvider.getInstance(this) } catch(e: Exception) {
             live=false; reportError(e); return
         } catch(e: LinkageError) { live=false; reportError(e); return }
         future.addListener({
-            if(token!=generation || !live || isDestroyed) return@addListener
+            if(token!=sourceRequest || !live || isDestroyed) return@addListener
             try {
                 val p=future.get(); provider=p
                 val selector=if(front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
@@ -248,81 +295,87 @@ class MainActivity : ComponentActivity() {
         },ContextCompat.getMainExecutor(this))
     }
     private fun stopSource() {
-        live=false; generation++
+        live=false; generation++;sourceRequest++
         try { analysis?.clearAnalyzer(); provider?.unbindAll() } catch(e: Exception) { Log.w("AkilliKamera", "Kamera durdurma", e) }
         analysis=null
+        if(::recordButton.isInitialized) updateButtons()
         if (!worker.isShutdown) worker.execute { counter.discardTracks() }
     }
     private fun createDetector(): FrameDetector = FrameDetector.create(this)
     private fun personalEngine(): PersonalRecognizer = personal ?: PersonalRecognizer(applicationContext).also { personal=it }
     private fun clearDisplay() {
         finishRecording();stopSource();findings=emptyList();passages=emptyMap();lastFrame=null
-        worker.execute{counter.reset()};surface.setFrame(null,emptyList(),mode==2,line)
-        refresh();status.text="Görüntü temizlendi • Kamera veya Fotoğraf seçin"
+        worker.execute{counter.reset()};surface.setFrame(null,emptyList(),modes.crossing,line)
+        refresh();updateButtons();status.text="Görüntü temizlendi • Kamera veya fotoğraf seçin"
     }
     private fun processFrame(bitmap: Bitmap,token: Int,time: Long,track: Boolean) {
-        if(token!=generation || isDestroyed) return
-        val m=mode
-        val found=if(m==1) {
+        if(token!=generation || isDestroyed) {bitmap.recycle();return}
+        val m=modes
+        val detected = if(m.recognize || m.crossing) {
+            try {
+                val d=detector ?: createDetector().also{detector=it}
+                d.findEnhanced(bitmap,confidence)
+            } catch(e:Exception){Log.w("AkilliKamera","Nesne algılama",e);emptyList()}
+              catch(e:LinkageError){Log.w("AkilliKamera","Nesne algılama kütüphanesi",e);emptyList()}
+        } else emptyList()
+        val recognized=if(m.recognize) {
+            try { personalEngine().match(bitmap,detected,enrollments.all()) }
+            catch(e:Exception){Log.w("AkilliKamera","Tanıt analizi",e);detected}
+            catch(e:LinkageError){Log.w("AkilliKamera","Tanıt kütüphanesi",e);detected}
+        } else detected
+        val small=if(m.small) {
             val scale=min(1f,800f/max(bitmap.width,bitmap.height))
             val reduced=Bitmap.createScaledBitmap(bitmap,max(1,(bitmap.width*scale).roundToInt()),max(1,(bitmap.height*scale).roundToInt()),true)
-            val pixels=IntArray(reduced.width*reduced.height)
-            reduced.getPixels(pixels,0,reduced.width,0,0,reduced.width,reduced.height)
-            val list=SmallCounter.count(pixels,reduced.width,reduced.height,label,threshold,minArea)
-            if(reduced!==bitmap) reduced.recycle()
-            list
-        } else {
-            val d=detector ?: createDetector().also { detector=it }
-            val detected=d.find(bitmap, confidence)
-            val peopleAndObjects=try { personalEngine().match(bitmap,detected,enrollments.all()) }
-                catch(e:Exception){ Log.w("AkilliKamera","Tanıt analizi",e);detected }
-                catch(e:LinkageError){ Log.w("AkilliKamera","Tanıt kütüphanesi",e);detected }
-            if(peopleAndObjects.isEmpty() && m==0) {
-                try { personalEngine().classify(bitmap,confidence)?.let{listOf(it.copy(suggestion=true))}?:emptyList() }
-                catch(e:Exception){Log.w("AkilliKamera","Sınıflandırma",e);emptyList()}
-                catch(e:LinkageError){Log.w("AkilliKamera","Sınıflandırma kütüphanesi",e);emptyList()}
-            } else peopleAndObjects
-        }
-        if(token!=generation) return
-        val pass=if(m==2 && track) counter.update(found,time,line) else counter.snapshot()
+            try{
+                val pixels=IntArray(reduced.width*reduced.height)
+                reduced.getPixels(pixels,0,reduced.width,0,0,reduced.width,reduced.height)
+                SmallCounter.count(pixels,reduced.width,reduced.height,label,threshold,minArea)
+            }finally{if(reduced!==bitmap)reduced.recycle()}
+        } else emptyList()
+        val entries=enrollments.all()
+        val onlyPeople=recognized.all { it.name=="İnsan" || entries.any{e->e.type==Enrollment.FACE && e.name==it.name} }
+        val suggestion=if(m.recognize && onlyPeople && small.isEmpty()) {
+            try { personalEngine().classify(bitmap,confidence)?.let{listOf(it.copy(suggestion=true))}?:emptyList() }
+            catch(e:Exception){Log.w("AkilliKamera","Sınıflandırma",e);emptyList()}
+            catch(e:LinkageError){Log.w("AkilliKamera","Sınıflandırma kütüphanesi",e);emptyList()}
+        } else emptyList()
+        val found=combineFindings(recognized,small)+suggestion
+        if(token!=generation) {bitmap.recycle();return}
+        val pass=if(m.crossing && track) counter.update(found.filterNot{it.suggestion},time,line) else counter.snapshot()
         runOnUiThread {
             if(token==generation && !isDestroyed && !bitmap.isRecycled) {
                 lastFrame=bitmap; findings=found; passages=pass
-                surface.setFrame(bitmap,found,m==2,line); refresh()
-                if(history.recording) {
-                    try{history.observe(found.map{it.name})}
-                    catch(e:Exception){finishRecording();toast("Geçmiş kaydı başarısız")}
-                }
+                surface.setFrame(bitmap,found,m.crossing,line); refresh()
+                if(history.recording) storeNames(found.map{it.name},false)
+                updateButtons()
                 if(speakAuto && live) speak(false)
-            }
+            } else if(!bitmap.isRecycled) bitmap.recycle()
         }
     }
     private fun refresh() {
-        if(mode==2) {
-            val f=passages.values.sumOf{it.forward}; val b=passages.values.sumOf{it.backward}
-            summary.text="Toplam geçiş: ${f+b}  •  → $f  ← $b"
-            results.text=if(passages.isEmpty()) "Henüz çizgi geçişi yok. Görünen: ${findings.size}" else
-                passages.entries.joinToString("\n"){ (n,p)->"$n     → ${p.forward}  ← ${p.backward}" }
-        } else {
-            summary.text="Toplam: ${findings.count{!it.suggestion}} nesne"
-            results.text=if(findings.isEmpty()) "Nesne tespit edilmedi." else findings.groupBy{it.name}.entries.sortedByDescending{it.value.size}.joinToString("\n"){(n,v)->
-                val score=v.mapNotNull{it.confidence}.takeIf{it.isNotEmpty()}?.average()?.times(100)?.roundToInt()
-                (if(v.any{it.suggestion}) "$n  •  görüntü tahmini" else "$n     ${v.size} adet")+(score?.let{"  •  %$it"} ?: "")
-            }
+        val lines=mutableListOf<String>()
+        val count=findings.count{!it.suggestion}
+        val f=passages.values.sumOf{it.forward};val b=passages.values.sumOf{it.backward}
+        summary.text=if(modes.crossing) "Görünen: $count  •  Geçiş: ${f+b} (→$f / ←$b)" else "Toplam: $count nesne"
+        findings.groupBy{it.name}.entries.sortedByDescending{it.value.size}.forEach{(n,v)->
+            val score=v.mapNotNull{it.confidence}.takeIf{it.isNotEmpty()}?.average()?.times(100)?.roundToInt()
+            lines.add((if(v.any{it.suggestion}) "$n  •  görüntü tahmini" else "$n  •  ${v.size} adet")+(score?.let{"  •  %$it"}?:""))
         }
+        if(modes.crossing) passages.forEach{(n,p)->lines.add("$n  •  geçiş → ${p.forward} / ← ${p.backward}")}
+        results.text=lines.ifEmpty{listOf(if(modes.any) "Nesne tespit edilmedi." else "Algılama modu seçin.")}.joinToString("\n")
     }
     private fun resetCounts() {
         generation++; worker.execute { counter.reset() }
-        findings=emptyList(); passages=emptyMap(); refresh(); surface.setFrame(lastFrame,emptyList(),mode==2,line)
+        findings=emptyList(); passages=emptyMap(); refresh(); surface.setFrame(lastFrame,emptyList(),modes.crossing,line)
         toast("Sayaç sıfırlandı")
     }
     private fun analyzePhoto(uri: Uri) {
-        finishRecording();stopSource(); val token=generation; currentSource="Fotoğraf"; status.text="Fotoğraf inceleniyor…"
+        finishRecording();stopSource(); beginRecording(emptyList()); val token=generation; currentSource="Fotoğraf"; status.text="Fotoğraf inceleniyor…"
         worker.execute {
             try {
                 val bitmap=decodePhoto(uri)
                 processFrame(bitmap,token,0,false)
-                runOnUiThread { if(token==generation) status.text="Fotoğraf analizi • Tamamlandı" }
+                runOnUiThread { if(token==generation) {finishRecording(); status.text="Fotoğraf analizi • Tamamlandı"} }
             } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) }
         }
     }
@@ -352,9 +405,11 @@ class MainActivity : ComponentActivity() {
         val auto=CheckBox(this).apply { text="Değişiklikte otomatik sesli oku"; isChecked=speakAuto }; box.addView(auto)
         AlertDialog.Builder(this).setTitle("Algılama ayarları").setView(box).setPositiveButton("Uygula") { _,_->
             label=name.text.toString().trim().take(40).ifBlank{"Nesne"}; confidence=(c.progress+15)/100f; threshold=t.progress+10; minArea=a.progress+3; speakAuto=auto.isChecked
+            generation++;worker.execute{counter.discardTracks()};if(!live)reanalyzeStill()
         }.setNegativeButton("Vazgeç",null).show()
     }
     private fun speak(manual: Boolean) {
+        if(manual) storeNames(findings.map{it.name},true)
         if (speech == null) {
             if (initializingSpeech) return
             initializingSpeech = true
@@ -387,34 +442,50 @@ class MainActivity : ComponentActivity() {
             return
         }
         if(!speechReady) { if(manual) toast("Türkçe çevrimdışı TTS sesi bulunamadı. Telefonun sesli okuma ayarlarından yükleyin."); return }
-        val message=if(mode==2) "Toplam geçiş ${passages.values.sumOf{it.forward+it.backward}}. "+passages.entries.joinToString{(n,p)->"$n, sağa ${p.forward}, sola ${p.backward}"} else
-            if(findings.isEmpty()) "Nesne bulunamadı" else findings.groupingBy{it.name}.eachCount().entries.joinToString{(n,count)->if(enrollments.all().any{it.name==n && it.type==Enrollment.FACE}) n else if(findings.any{it.name==n && it.suggestion}) "$n olabilir" else "$count adet $n"}
+        val visibleMessage=if(findings.isEmpty()) "Nesne bulunamadı" else findings.groupingBy{it.name}.eachCount().entries.joinToString{(n,count)->if(enrollments.all().any{it.name==n && it.type==Enrollment.FACE}) n else if(findings.any{it.name==n && it.suggestion}) "$n olabilir" else "$count adet $n"}
+        val message=visibleMessage+if(modes.crossing) ". Toplam geçiş ${passages.values.sumOf{it.forward+it.backward}}. "+passages.entries.joinToString{(n,p)->"$n, sağa ${p.forward}, sola ${p.backward}"} else ""
         val now=SystemClock.elapsedRealtime()
         if(manual || (message!=lastSpoken && now-lastSpeakTime>4000)) {
+            storeNames(findings.map{it.name}+passages.keys,true)
             try { speech?.speak(message,TextToSpeech.QUEUE_FLUSH,null,"sayim"); lastSpoken=message; lastSpeakTime=now }
             catch (e: Exception) { Log.w("AkilliKamera","Sesli okuma",e); if(manual) toast("Sesli okuma başarısız") }
         }
     }
+    private fun beginRecording(names:List<String>) {
+        try{history.start(names);refreshHistoryDialog();updateButtons()}
+        catch(e:Exception){finishRecording();toast("Kayıt hatası: ${e.message}")}
+    }
+    private fun storeNames(names:List<String>,reading:Boolean) {
+        try {
+            val changed=if(reading)history.recordRead(names) else history.observe(names)
+            if(changed)refreshHistoryDialog()
+        }catch(e:Exception){finishRecording();toast("Geçmiş kaydı başarısız: ${e.message}")}
+    }
     private fun toggleRecording() {
         if(history.recording){finishRecording();toast("Kayıt tamamlandı");return}
-        try{
-            history.start(findings.map{it.name})
-            if(live){recordButton.text="Kaydı Bitir";recordButton.setTextColor(0xffb91c1c.toInt());toast("Kayıt başladı; her isim bir kez yazılacak")}
-            else if(lastFrame!=null){finishRecording();toast("Fotoğraf/görüntü kaydedildi")}
-            else{finishRecording();toast("Önce kamera veya fotoğrafı açın")}
-        }catch(e:Exception){finishRecording();toast("Kayıt hatası: ${e.message}")}
+        if(!live && lastFrame==null){toast("Önce kamera veya fotoğrafı açın");return}
+        beginRecording(findings.map{it.name})
+        if(!live){finishRecording();toast("Görüntü kaydedildi")}
+        else toast("Kayıt başladı; her isim bir kez yazılacak")
     }
     private fun finishRecording(){
         if(::history.isInitialized && history.recording)history.stop()
-        if(::recordButton.isInitialized){recordButton.text="Kaydet";recordButton.setTextColor(blue)}
+        if(::recordButton.isInitialized)updateButtons()
+    }
+    private fun refreshHistoryDialog(){
+        val adapter=historyAdapter?:return
+        val names=history.names()
+        adapter.clear();adapter.addAll(if(names.isEmpty())listOf("Henüz kayıt yok.")else names);adapter.notifyDataSetChanged()
     }
     private fun showHistory(){
         val names=history.names()
         val list=ListView(this)
-        list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,if(names.isEmpty())listOf("Henüz kayıt yok.")else names)
-        AlertDialog.Builder(this).setTitle("Geçmiş").setView(list)
+        val adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,ArrayList(if(names.isEmpty())listOf("Henüz kayıt yok.")else names))
+        list.adapter=adapter;historyAdapter=adapter
+        val dlg=AlertDialog.Builder(this).setTitle("Geçmiş").setView(list)
             .setNeutralButton("Temizle"){_,_->AlertDialog.Builder(this).setMessage("Tüm geçmiş silinsin mi?").setPositiveButton("Sil"){_,_->finishRecording();history.clear();toast("Geçmiş silindi")}.setNegativeButton("Vazgeç",null).show()}
-            .setPositiveButton("Kapat",null).show()
+            .setPositiveButton("Kapat",null).create()
+        historyDialog=dlg;dlg.setOnDismissListener{historyAdapter=null;historyDialog=null};dlg.show()
     }
     private fun exportHistory(){
         val names=history.names()
@@ -504,7 +575,9 @@ class MainActivity : ComponentActivity() {
             dialog.dismiss();finishRecording();stopSource();status.text="Tanıt örneği hazırlanıyor…"
             worker.execute{
                 try{
-                    val detected=if(request.type==Enrollment.OBJECT)detector?.find(owned,confidence).orEmpty()else emptyList()
+                    val detected=if(request.type==Enrollment.OBJECT)try{
+                        (detector?:createDetector().also{detector=it}).find(owned,confidence)
+                    }catch(e:Exception){emptyList()}catch(e:LinkageError){emptyList()}else emptyList()
                     val sample=personalEngine().sample(owned,request.type,detected)
                     val all=enrollments.all()
                     val entry=request.existing
@@ -552,11 +625,17 @@ class MainActivity : ComponentActivity() {
         Log.e("AkilliKamera", "Kamera veya model hatası", e)
         runOnUiThread { if(!isDestroyed) {
             if(live) stopSource()
-            finishRecording()
+            finishRecording();updateButtons()
             status.text="Analiz hatası: ${e.javaClass.simpleName} • ${e.message?.take(100).orEmpty()}"
         } }
     }
+    override fun onStart(){
+        super.onStart()
+        if(::history.isInitialized && live && resumeRecording){history.resume();updateButtons()}
+        resumeRecording=false
+    }
     override fun onStop() {
+        resumeRecording=live && history.recording
         finishRecording();super.onStop()
     }
     override fun onDestroy() {
@@ -597,13 +676,18 @@ class MainActivity : ComponentActivity() {
             }
             if(crossing){paint.color=0xffef4444.toInt();paint.strokeWidth=dp(3).toFloat();canvas.drawLine(dest.left+position*w,dest.top,dest.left+position*w,dest.bottom,paint)}
         }
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            if(crossing && event.action==MotionEvent.ACTION_UP && dest.width()>0) {
-                line=((event.x-dest.left)/dest.width()).coerceIn(.1f,.9f); position=line
-                worker.execute { counter.discardTracks() }; invalidate(); performClick(); return true
+        private val gestures=GestureDetector(context,object:GestureDetector.SimpleOnGestureListener(){
+            override fun onDown(e:MotionEvent)=true
+            override fun onDoubleTap(e:MotionEvent):Boolean {toggleExpanded();return true}
+            override fun onSingleTapConfirmed(e:MotionEvent):Boolean {
+                if(crossing && dest.width()>0){
+                    line=((e.x-dest.left)/dest.width()).coerceIn(.1f,.9f);position=line
+                    worker.execute{counter.discardTracks()};invalidate()
+                }
+                performClick();return true
             }
-            return crossing
-        }
+        })
+        override fun onTouchEvent(event:MotionEvent):Boolean {gestures.onTouchEvent(event);return true}
         override fun performClick(): Boolean { super.performClick(); return true }
     }
 }

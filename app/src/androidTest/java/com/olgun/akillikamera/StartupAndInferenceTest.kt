@@ -11,7 +11,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import org.junit.Assert.*
 import org.junit.Test
-import org.junit.Assume.assumeTrue
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
@@ -26,7 +25,6 @@ class StartupAndInferenceTest {
     }
 
     @Test fun inferenceLeavesDisplayBitmapUsable() {
-        assumeTrue("MediaPipe vision Android native package is ARM64-only", android.os.Build.SUPPORTED_ABIS.firstOrNull()=="arm64-v8a")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val frame = Bitmap.createBitmap(320, 240, Bitmap.Config.ARGB_8888)
         frame.eraseColor(Color.WHITE)
@@ -44,11 +42,55 @@ class StartupAndInferenceTest {
         frame.recycle()
     }
 
+    @Test fun actualObjectPhotoInference() {
+        val inst=InstrumentationRegistry.getInstrumentation()
+        val image=inst.context.assets.open("object_test.jpg").use{android.graphics.BitmapFactory.decodeStream(it)}
+        assertNotNull(image)
+        LiteObjectDetector(inst.targetContext).use { engine ->
+            val detected=engine.find(image,.20f)
+            android.util.Log.i("AkilliKamera","Actual object photo: $detected")
+            assertTrue("Expected cat on real photograph: $detected",detected.any{it.name=="Kedi"})
+        }
+        FrameDetector.create(inst.targetContext).use{engine->
+            assertTrue(engine.findEnhanced(image,.20f).any{it.name=="Kedi"})
+        }
+        assertFalse(image.isRecycled);image.recycle()
+    }
+
+    @Test fun independentModeButtonsAndFullscreen() {
+        ActivityScenario.launch(MainActivity::class.java).use{ scenario->
+            scenario.onActivity{activity->
+                fun all(v:android.view.View):List<android.view.View> =
+                    listOf(v)+if(v is android.view.ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
+                val content=activity.findViewById<android.view.ViewGroup>(android.R.id.content)
+                fun b(name:String)=all(content).filterIsInstance<android.widget.Button>().first{it.text.toString()==name}
+                assertTrue(b("Nesne / Kişi").isSelected)
+                b("Küçük nesne").performClick();b("Hareket / Geçiş").performClick()
+                assertTrue(b("Nesne / Kişi").isSelected);assertTrue(b("Küçük nesne").isSelected);assertTrue(b("Hareket / Geçiş").isSelected)
+                b("Nesne / Kişi").performClick();assertFalse(b("Nesne / Kişi").isSelected)
+                assertTrue(b("Küçük nesne").isSelected);assertTrue(b("Hareket / Geçiş").isSelected)
+                val surface=all(content).first{it is MainActivity.FrameView}
+                val t=android.os.SystemClock.uptimeMillis()
+                fun tap(whenMs:Long) {
+                    for(action in listOf(android.view.MotionEvent.ACTION_DOWN,android.view.MotionEvent.ACTION_UP)){
+                        val ev=android.view.MotionEvent.obtain(whenMs,whenMs+if(action==android.view.MotionEvent.ACTION_UP)20L else 0L,action,30f,50f,0)
+                        surface.dispatchTouchEvent(ev);ev.recycle()
+                    }
+                }
+                tap(t);tap(t+100)
+                assertTrue(all(content).none{it is android.widget.Button && it.text.toString()=="Geçmiş"})
+            }
+        }
+    }
+
     @Test fun historyAndReport() {
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         val history=NameHistory(ctx)
         history.clear();history.start(listOf("Kalem","Kalem"));history.observe(listOf("Masa","Kalem"));history.stop()
-        assertEquals(listOf("Kalem","Masa"),history.names())
+        assertFalse(history.observe(listOf("Silgi")))
+        assertTrue(history.recordRead(listOf("Kedi","Kalem")))
+        assertFalse(history.recordRead(listOf("Kedi")))
+        assertEquals(listOf("Kalem","Masa","Kedi"),NameHistory(ctx).names())
         val out=java.io.ByteArrayOutputStream()
         ReportWriter.xlsx(out,history.names())
         val zip=java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(out.toByteArray()))

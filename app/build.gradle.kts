@@ -11,8 +11,8 @@ android {
         applicationId = "com.olgun.akillikamera"
         minSdk = 28
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.3"
         ndk { abiFilters += listOf("arm64-v8a","x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -27,6 +27,7 @@ android {
 val prepareModel by tasks.registering {
     val folder = layout.buildDirectory.dir("generated/model")
     val models = mapOf(
+        "efficientdet_nms.tflite" to "https://storage.googleapis.com/download.tensorflow.org/models/tflite/task_library/object_detection/android/lite-model_efficientdet_lite0_detection_metadata_1.tflite",
         "efficientdet_lite0.tflite" to "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite",
         "mobilenet_v3_small.tflite" to "https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite",
         "efficientnet_lite0.tflite" to "https://storage.googleapis.com/mediapipe-models/image_classifier/efficientnet_lite0/float32/1/efficientnet_lite0.tflite",
@@ -58,6 +59,7 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")
     implementation("com.google.mediapipe:tasks-vision:0.10.26")
+    implementation("com.google.ai.edge.litert:litert:1.4.2")
     implementation("org.opencv:opencv:4.12.0")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")

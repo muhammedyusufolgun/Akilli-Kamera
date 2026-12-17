@@ -92,20 +92,20 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
             return all.first().vector
         }
         // Registration instructions require one close-up object, centered.
-        val focus=detected.filter{ it.name!="İnsan" && it.l<.5f && it.r>.5f && it.t<.5f && it.b>.5f }.maxByOrNull{(it.r-it.l)*(it.b-it.t)}?:center
+        val focus=detected.filter{ it.name!="İnsan" && it.l<.5f && it.r>.5f && it.t<.5f && it.b>.5f }.maxByOrNull{it.confidence?:0f}?:center
         return vector(frame,focus)
     }
     /** A classification fallback suggests a prominent single category; it is not a count. */
     fun classify(frame:Bitmap,min:Float):Finding? {
         val engine=classifier?:ImageClassifier.createFromOptions(context,
             ImageClassifier.ImageClassifierOptions.builder().setBaseOptions(BaseOptions.builder().setModelAssetPath("efficientnet_lite0.tflite").build())
-                .setRunningMode(RunningMode.IMAGE).setMaxResults(1).setScoreThreshold(max(.60f,min)).build()).also{classifier=it}
+                .setRunningMode(RunningMode.IMAGE).setMaxResults(1).setScoreThreshold(max(.35f,min)).build()).also{classifier=it}
         val bmp=crop(frame,center)
         try {
             val image=BitmapImageBuilder(bmp).build()
             try {
                 val category=engine.classify(image).classificationResult().classifications().firstOrNull()?.categories()?.firstOrNull()?:return null
-                if(category.score()<max(.60f,min))return null
+                if(category.score()<max(.35f,min))return null
                 val name=TurkishLabels.translate(category.categoryName())
                 return center.copy(name=name,confidence=category.score())
             }finally{image.close()}
@@ -114,7 +114,7 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
     fun match(frame:Bitmap,found:List<Finding>,entries:List<Enrollment>):List<Finding> {
         if(entries.isEmpty())return found
         val result=found.toMutableList()
-        if(entries.any{it.type==Enrollment.FACE}){
+        if(entries.any{it.type==Enrollment.FACE}) try {
             for(face in faces(frame)){
                 val known=Matching.find(face.vector,entries,Enrollment.FACE,.52f,.07f)?:continue
                 // Replace the encompassing generic person rather than count someone twice.
@@ -124,17 +124,31 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
                 else result.add(face.box.copy(name=known.first.name,confidence=known.second))
             }
         }
+        catch(e:Exception){android.util.Log.w("AkilliKamera","Kişi eşleştirme",e)}
+        catch(e:LinkageError){android.util.Log.w("AkilliKamera","Kişi motoru",e)}
         val objects=entries.filter{it.type==Enrollment.OBJECT}
-        if(objects.isNotEmpty()) {
-            val candidates=result.indices.filter{ result[it].name!="İnsan" && entries.none{e->e.type==Enrollment.FACE && e.name==result[it].name} }.take(5)
+        if(objects.isNotEmpty()) try {
+            val candidates=result.indices.filter{ result[it].name!="İnsan" && entries.none{e->e.type==Enrollment.FACE && e.name==result[it].name} }.take(8)
             for(i in candidates) {
-                val known=Matching.find(vector(frame,result[i]),objects,Enrollment.OBJECT,.88f,.035f)?:continue
-                result[i]=result[i].copy(name=known.first.name,confidence=known.second)
+                val box=result[i]
+                val known=Matching.find(vector(frame,box),objects,Enrollment.OBJECT,.79f,.04f)?:continue
+                result[i]=box.copy(name=known.first.name,confidence=known.second)
             }
-            if(candidates.isEmpty() && result.isEmpty()) {
-                Matching.find(vector(frame,center),objects,Enrollment.OBJECT,.9f,.04f)?.let { result.add(center.copy(name=it.first.name,confidence=it.second)) }
+            // Unknown objects need not belong to COCO. Try centered regions even
+            // when another object or an enrolled face is present.
+            val windows=listOf(center,Finding("",null,.24f,.24f,.76f,.76f),Finding("",null,0f,0f,1f,1f))
+            val best=windows.mapNotNull { window ->
+                // Avoid treating an overlapping known face as an enrolled object.
+                if(result.any{ r-> (r.name=="İnsan" || entries.any{it.type==Enrollment.FACE && it.name==r.name}) && overlap(r,window)>.45f }) null
+                else Matching.find(vector(frame,window),objects,Enrollment.OBJECT,.82f,.05f)?.let{Triple(window,it.first,it.second)}
+            }.maxByOrNull{it.third}
+            if(best!=null){
+                val (window,entry,score)=best
+                val existing=result.indexOfFirst{it.name==entry.name && overlap(it,window)>.25f}
+                if(existing<0 && result.none{overlap(it,window)>.45f})result.add(window.copy(name=entry.name,confidence=score))
             }
-        }
+        } catch(e:Exception){android.util.Log.w("AkilliKamera","Özel nesne eşleştirme",e)}
+          catch(e:LinkageError){android.util.Log.w("AkilliKamera","Özel nesne motoru",e)}
         return result
     }
     override fun close(){embedder?.close(); classifier?.close();embedder=null; classifier=null;faceDetector=null;faceRecognizer=null}

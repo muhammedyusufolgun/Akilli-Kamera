@@ -27,17 +27,20 @@ class NameHistory(context: Context) {
     }
     private fun clean(name:String)=name.replace(Regex("[\\p{Cntrl}]")," ").trim().take(120)
     fun start(names:List<String>) { seen.clear(); recording=true; observe(names) }
-    fun stop() { recording=false; seen.clear() }
-    fun observe(names:List<String>) {
-        if(!recording) return
+    fun stop() { recording=false }
+    fun resume(){ recording=true }
+    fun observe(names:List<String>):Boolean = if(recording) recordRead(names) else false
+    /** Spoken readings are saved even when continuous recording is off. */
+    fun recordRead(names:List<String>):Boolean {
         val new=names.map(::clean).filter{it.isNotBlank() && it !in seen}.distinct()
         if(new.isNotEmpty()) {
             file.appendText(new.joinToString("\n",postfix="\n"),Charsets.UTF_8)
             seen.addAll(new)
         }
+        return new.isNotEmpty()
     }
     fun names():List<String> = if(file.exists()) file.readLines(Charsets.UTF_8).filter{it.isNotBlank()} else emptyList()
-    fun clear(){ stop(); file.delete(); old.delete() }
+    fun clear(){ stop(); seen.clear(); file.delete(); old.delete() }
 }
 
 object ReportWriter {

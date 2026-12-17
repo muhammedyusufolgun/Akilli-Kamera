@@ -35,3 +35,10 @@ Başlangıç ekranı kamera izni ve ses motoru olmadan güvenli açılır. Kamer
 
 ### v1.2.1
 Yedeklerde özellik vektörleri kompakt ikili kodlamayla saklanır; eski v1.2 vektör dizileri de içe aktarılabilir. 24 MB yedek sınırı doğrulanır. Tanıtılan kişiler sesli okunurken yalnızca kayıtlı adları söylenir. OpenCV yüz modelleri için boş fotoğrafın reddedilmesini denetleyen emülatör testi eklendi.
+
+## v1.3
+- Nesne/Kişi (varsayılan açık), Küçük nesne ve Hareket/Geçiş bağımsız olarak aynı sırada seçilebilir. Aktif buton açık mavidir.
+- Kamera çevirme simgesi görüntü üzerindedir; çift dokunmayla tam görüntü ve normal görünüm arasında geçilir. Sonuç listesi kaydırılır, kontroller ve imza sabit kalır.
+- Kamera ve fotoğraf açıldığında geçmiş otomatik kayda başlar; Kaydı Bitir ile durdurulabilir. Sesli okunan adlar da kayıt durduğunda dahi geçmişe eklenir. Aynı oturumda her ad bir kez; Geçmiş açıkken yeni satırlar güncellenir. Önceki arşiv ve Tanıt kayıt formatları korunmuştur.
+- EfficientDet Lite0 NMS modeli LiteRT CPU ile bağımsız çalışır; önceki MediaPipe motoru alternatif olarak korunur. Varsayılan güven %30, nesne görünmezse yakınlaştırılmış merkez incelenir; nesne/kişi motorları birbirinden bağımsız, Tanıt nesne eşleştirmesi çoklu bölge ve daha esnek benzerlik eşiği kullanır. Tahminler kutulu kesin sayıdan ayrılır. COCO dışındaki nesneler için Tanıt örnekleri veya sınıflandırma tahmini gerekir; görüntü koşullarına göre yanlış eşleşebilir.
+- Gerçek kedi fotoğrafı ile LiteRT çıkarım e2e testi, tarihçe ve bağımsız mod/çift dokunma testleri Android emülatöründe çalıştırılır.

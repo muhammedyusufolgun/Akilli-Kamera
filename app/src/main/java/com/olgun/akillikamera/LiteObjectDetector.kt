@@ -1,0 +1,66 @@
+package com.olgun.akillikamera
+
+import android.content.Context
+import android.graphics.Bitmap
+import org.tensorflow.lite.Interpreter
+import org.tensorflow.lite.DataType
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.io.File
+import java.util.zip.ZipFile
+import kotlin.math.*
+
+/** The packaged EfficientDet model with built-in bounding-box decoding and NMS.
+ * Runs in the independent LiteRT interpreter, including on the x86 emulator.
+ */
+class LiteObjectDetector(context:Context):AutoCloseable {
+    private val asset="efficientdet_nms.tflite"
+    private val file=File(context.cacheDir,asset).also{dest->
+        if(!dest.exists()){
+            val tmp=File(context.cacheDir,asset+".tmp")
+            context.assets.open(asset).use{input->tmp.outputStream().use{input.copyTo(it)}}
+            check(tmp.renameTo(dest))
+        }
+    }
+    private val labels=ZipFile(file).use{zip->
+        val e=zip.entries().toList().first{it.name.endsWith(".txt")}
+        zip.getInputStream(e).bufferedReader().use{it.readLines()}
+    }
+    private val engine=Interpreter(file,Interpreter.Options().setNumThreads(4))
+    private val size=engine.getInputTensor(0).shape()[1]
+    private val index=(0 until engine.outputTensorCount).associateBy{engine.getOutputTensor(it).name().substringAfterLast(':')}
+    private val boxIndex=checkNotNull(index["3"])
+    private val categoryIndex=checkNotNull(index["2"])
+    private val scoreIndex=checkNotNull(index["1"])
+    private val countIndex=checkNotNull(index["0"])
+    private val maxResults=engine.getOutputTensor(boxIndex).shape()[1]
+    private val input=ByteBuffer.allocateDirect(size*size*3).order(ByteOrder.nativeOrder())
+    private val pixels=IntArray(size*size)
+    private val boxes=Array(1){Array(maxResults){FloatArray(4)}}
+    private val categories=Array(1){FloatArray(maxResults)}
+    private val scores=Array(1){FloatArray(maxResults)}
+    private val count=FloatArray(1)
+    init{
+        check(engine.getInputTensor(0).dataType()==DataType.UINT8)
+        check(engine.getOutputTensor(boxIndex).shape().contentEquals(intArrayOf(1,maxResults,4)))
+    }
+    fun find(frame:Bitmap,threshold:Float):List<Finding>{
+        val image=Bitmap.createScaledBitmap(frame,size,size,true)
+        try{image.getPixels(pixels,0,size,0,0,size,size)}
+        finally{if(image!==frame)image.recycle()}
+        input.rewind()
+        for(c in pixels){input.put((c shr 16 and 255).toByte());input.put((c shr 8 and 255).toByte());input.put((c and 255).toByte())}
+        input.rewind()
+        engine.runForMultipleInputsOutputs(arrayOf<Any>(input),hashMapOf<Int,Any>(boxIndex to boxes,categoryIndex to categories,scoreIndex to scores,countIndex to count))
+        return (0 until count[0].roundToInt().coerceIn(0,maxResults)).mapNotNull{i->
+            val score=scores[0][i]
+            val label=labels.getOrNull(categories[0][i].roundToInt())?.trim().orEmpty()
+            if(!score.isFinite() || score<threshold || label.isBlank() || label=="???")return@mapNotNull null
+            val b=boxes[0][i]
+            if(!b.all{it.isFinite()})return@mapNotNull null
+            val f=Finding(TurkishLabels.translate(label),score,b[1].coerceIn(0f,1f),b[0].coerceIn(0f,1f),b[3].coerceIn(0f,1f),b[2].coerceIn(0f,1f))
+            f.takeIf{it.r>it.l && it.b>it.t}
+        }
+    }
+    override fun close(){engine.close()}
+}
