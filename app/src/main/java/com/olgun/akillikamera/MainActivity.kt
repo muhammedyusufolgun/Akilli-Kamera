@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var status: TextView
     private lateinit var results: TextView
     private lateinit var summary: TextView
-        private lateinit var resultScroll: ScrollView
+    private lateinit var resultScroll: ScrollView
     private lateinit var previewBox: FrameLayout
     private lateinit var header: TextView
     private lateinit var signature: TextView
@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
     private var resumeRecording=false
     @Volatile private var modes = DetectionModes()
     private val activeColor = 0xffbae6fd.toInt()
-        @Volatile private var line = .5f
+    @Volatile private var line = .5f
     @Volatile private var label = "Nesne"
     @Volatile private var threshold = 50
     @Volatile private var minArea = 12
@@ -214,7 +214,7 @@ class MainActivity : ComponentActivity() {
         summary=text("Toplam: 0 nesne",16,blue,true).apply{setPadding(dp(3),dp(2),dp(3),dp(2));maxLines=2}
         panel.addView(summary)
         results=text("Henüz nesne tespit edilmedi.",13,ink)
-        resultScroll=ScrollView(this).apply {isFillViewport=true;setBackground(rounded(Color.WHITE,0xffe2e8f0.toInt()));addView(results,ScrollView.LayoutParams(-1,-2))}
+        resultScroll=ScrollView(this).apply {isFillViewport=true;setBackground(rounded(Color.WHITE,0xffe2e8f0.toInt()));addView(results,FrameLayout.LayoutParams(-1,-2))}
         panel.addView(resultScroll,LinearLayout.LayoutParams(-1,0,1f))
         // Keep the lower controls and signature visible; only the results list scrolls.
         val recordRow=buttons("Sesli oku" to {speak(true)},"Kaydet" to {toggleRecording()},"Geçmiş" to {showHistory()},"Dışarı aktar" to {exportHistory()})

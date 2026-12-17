@@ -145,7 +145,14 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
             if(best!=null){
                 val (window,entry,score)=best
                 val existing=result.indexOfFirst{it.name==entry.name && overlap(it,window)>.25f}
-                if(existing<0 && result.none{overlap(it,window)>.45f})result.add(window.copy(name=entry.name,confidence=score))
+                if(existing<0){
+                    val overlapping=result.indices.filter{i->
+                        val r=result[i]
+                        r.name!="İnsan" && entries.none{e->e.type==Enrollment.FACE && e.name==r.name} && overlap(r,window)>.45f
+                    }.maxByOrNull{overlap(result[it],window)}
+                    if(overlapping!=null)result[overlapping]=result[overlapping].copy(name=entry.name,confidence=score)
+                    else if(result.none{overlap(it,window)>.45f})result.add(window.copy(name=entry.name,confidence=score))
+                }
             }
         } catch(e:Exception){android.util.Log.w("AkilliKamera","Özel nesne eşleştirme",e)}
           catch(e:LinkageError){android.util.Log.w("AkilliKamera","Özel nesne motoru",e)}
