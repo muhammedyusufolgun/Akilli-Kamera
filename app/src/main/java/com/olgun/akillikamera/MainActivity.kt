@@ -69,6 +69,8 @@ class MainActivity : ComponentActivity() {
     private var analysis: ImageAnalysis? = null
     private var detector: FrameDetector? = null // worker thread only
     private val counter = CrossingCounter() // worker thread only
+    private val adaptiveController=AdaptiveTuningController() // worker thread only
+    private var effectiveDecision:SceneDecision?=null // UI thread only
     @Volatile private var generation = 0
     @Volatile private var live = false
     private var lastAnalyzedTime=0L
@@ -216,7 +218,7 @@ class MainActivity : ComponentActivity() {
             setOnClickListener { clearDisplay() };setPadding(dp(4),dp(6),dp(4),dp(6))
         }
         root.addView(header,LinearLayout.LayoutParams(-1,-2))
-        status=text("Hazır",11,muted).apply { setSingleLine(true);ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(dp(3),dp(2),dp(3),dp(2)) }
+        status=text("Hazır",11,muted).apply { maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(dp(3),dp(2),dp(3),dp(2)) }
         root.addView(status)
         body=LinearLayout(this)
         root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
@@ -293,7 +295,7 @@ class MainActivity : ComponentActivity() {
         val token=sourceRequest
         worker.execute{lastAnalyzedTime=0L}
         imageSource=ImageSource.CAMERA;live=true;lastSpoken="";lastSpeakTime=0;speech?.stop()
-        findings=emptyList();displayFrame(null,emptyList());refresh();updateButtons()
+        findings=emptyList();effectiveDecision=null;displayFrame(null,emptyList());refresh();updateButtons()
         status.text="Kamera açılıyor • ${profile.title}…"
         val future=try { ProcessCameraProvider.getInstance(this) } catch(e: Exception) {
             live=false; reportError(e); return
@@ -340,7 +342,7 @@ class MainActivity : ComponentActivity() {
         if(!live || lastFrame==null)return
         finishRecording();stopSource()
         imageSource=ImageSource.FROZEN
-        status.text="Görüntü donduruldu • Dondur ile devam edin"
+        status.text=sceneStatus("Görüntü donduruldu • Dondur ile devam edin",effectiveDecision)
         updateButtons()
     }
     private fun createDetector(): FrameDetector = FrameDetector.create(this)
@@ -353,22 +355,46 @@ class MainActivity : ComponentActivity() {
     }
     private fun clearDisplay() {
         finishRecording();stopSource();findings=emptyList();passages=emptyMap()
-        worker.execute{counter.reset()};displayFrame(null,emptyList())
+        worker.execute{counter.reset()};effectiveDecision=null;displayFrame(null,emptyList())
         lastSpoken="";lastSpeakTime=0;speech?.stop()
         refresh();updateButtons();status.text="Görüntü temizlendi • Kamera veya fotoğraf seçin"
+    }
+    private fun sceneStatus(base:String,decision:SceneDecision?):String{
+        if(decision==null)return base
+        val mode=if(decision.lighting==SceneLighting.MANUAL)"Elle" else "Oto • ${decision.lighting.title}"
+        return "$base\n$mode • Güven %${decision.tuning.confidencePercent} • Kontrast ${decision.tuning.contrast}"
     }
     private fun processFrame(bitmap: Bitmap,token: Int,time: Long,track: Boolean) {
         if(token!=generation || isDestroyed) {bitmap.recycle();return}
         val m=modes
         val selected=config
         val mode=selected.profile
-        val tuning=selected.tuning
         val started=SystemClock.elapsedRealtime()
+        val decision=if(m.any && selected.adaptive){
+            try{adaptiveController.apply(selected,SceneBitmap.measure(bitmap),token,track)}
+            catch(e:Exception){Log.w("AkilliKamera","Otomatik ayar örnekleme",e);SceneDecision(SceneLighting.MANUAL,selected.tuning)}
+        }else SceneDecision(SceneLighting.MANUAL,selected.tuning)
+        val tuning=decision.tuning
+        var correctionUsed=false
         var engineError=false
         val detected = if(m.recognize || m.crossing) {
             try {
                 val d=detector ?: createDetector().also{detector=it}
-                d.scan(bitmap,tuning.confidence,mode,still=!track).also{if(!d.available)engineError=true}
+                val original=d.scan(bitmap,tuning.confidence,mode,still=!track)
+                // Preserve display pixels and established boxes. In difficult light,
+                // retry only a non-localized/empty scene, within a strict time budget.
+                val retry=d.available && original.none{it.name!="İnsan"} &&
+                    adaptiveController.allowCorrection(decision,track,SystemClock.elapsedRealtime())
+                val result=if(retry)try{
+                    val corrected=SceneBitmap.corrected(bitmap,decision)
+                    try{
+                        correctionUsed=true
+                        mergeDetections(original+d.find(corrected,max(.25f,tuning.confidence),secondary=false))
+                    }finally{corrected.recycle()}
+                }catch(e:Exception){Log.w("AkilliKamera","Işık düzeltme",e);original}
+                else original
+                if(!d.available)engineError=true
+                result
             } catch(e:Exception){engineError=true;Log.w("AkilliKamera","Nesne algılama",e);emptyList()}
               catch(e:LinkageError){engineError=true;Log.w("AkilliKamera","Nesne algılama kütüphanesi",e);emptyList()}
         } else emptyList()
@@ -398,14 +424,18 @@ class MainActivity : ComponentActivity() {
         val pass=if(m.crossing && track) counter.update(found.filterNot{it.suggestion},time,line) else counter.snapshot()
         runOnUiThread {
             if(token==generation && !isDestroyed && !bitmap.isRecycled) {
-                findings=found; passages=pass
+                findings=found; passages=pass;effectiveDecision=decision.takeIf{m.any}
                 displayFrame(bitmap,found); refresh()
                 if(history.recording){
                     storeNames(found.confirmedNames(),false)
                 }
                 if(track && live){
-                    status.text=if(engineError)"Nesne motoru kullanılamıyor • ${profile.title}" else "Canlı • ${profile.title} • ${SystemClock.elapsedRealtime()-started} ms"
-                }else if(engineError)status.text="Nesne motoru kullanılamıyor"
+                    val base=if(engineError)"Nesne motoru kullanılamıyor • ${profile.title}" else "Canlı • ${profile.title} • ${SystemClock.elapsedRealtime()-started} ms"
+                    status.text=sceneStatus(base,effectiveDecision)
+                }else if(engineError)status.text=sceneStatus("Nesne motoru kullanılamıyor",effectiveDecision)
+                else if(imageSource==ImageSource.PHOTO)status.text=sceneStatus("Fotoğraf analizi • Tamamlandı",effectiveDecision)
+                else if(imageSource==ImageSource.FROZEN)status.text=sceneStatus("Görüntü donduruldu",effectiveDecision)
+                if(correctionUsed)Log.d("AkilliKamera","Kısıtlı ışık düzeltme denemesi • ${decision.lighting.title}")
                 updateButtons()
                 speakIfEnabled()
             } else if(!bitmap.isRecycled) bitmap.recycle()
@@ -431,7 +461,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun analyzePhoto(uri: Uri) {
         finishRecording();stopSource()
-        findings=emptyList();passages=emptyMap();displayFrame(null,emptyList());refresh()
+        findings=emptyList();passages=emptyMap();effectiveDecision=null;displayFrame(null,emptyList());refresh()
         worker.execute{counter.reset()}
         imageSource=ImageSource.PHOTO;lastSpoken="";lastSpeakTime=0;speech?.stop()
         beginRecording(emptyList()); val token=generation; status.text="Fotoğraf inceleniyor…";updateButtons()
@@ -439,7 +469,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val bitmap=decodePhoto(uri)
                 processFrame(bitmap,token,0,false)
-                runOnUiThread { if(token==generation) {finishRecording(); if(!status.text.toString().contains("motoru kullanılamıyor"))status.text="Fotoğraf analizi • Tamamlandı";updateButtons()} }
+                runOnUiThread { if(token==generation) {finishRecording(); if(!status.text.toString().contains("motoru kullanılamıyor"))status.text=sceneStatus("Fotoğraf analizi • Tamamlandı",effectiveDecision);updateButtons()} }
             } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) }
         }
     }
@@ -463,6 +493,14 @@ class MainActivity : ComponentActivity() {
         box.addView(text("Performans modu",14,ink,true));box.addView(profileSelector)
         val profileInfo=text(draft.selected.description,12,muted)
         box.addView(profileInfo)
+        val autoSwitch=Switch(this).apply{
+            text="Otomatik ışık ve hassasiyet"
+            contentDescription="Otomatik ışık ve hassasiyet"
+            isChecked=config.adaptive;setTextColor(ink);textSize=14f
+            setPadding(dp(4),dp(6),dp(4),dp(6))
+        }
+        box.addView(autoSwitch)
+        box.addView(text("Açıkken ortam ışığına göre güven ve kontrast eşikleri sınırlı uyarlanır. Çubuklar taban değerlerdir; kapatınca aynen uygulanır.",11,muted))
         val name=EditText(this).apply { setText(config.smallLabel); hint="Örn. Boncuk, Kalem"; setSingleLine(true) }
         box.addView(text("Küçük nesne adı"));box.addView(name)
         fun slider(title:String,initial:Int,max:Int,min:Int,suffix:String=""):SeekBar{
@@ -506,7 +544,7 @@ class MainActivity : ComponentActivity() {
             val next=profileChoices[profileSelector.selectedItemPosition]
             if(next!=draft.selected)showTuning(draft.select(next,visible()))
             val old=config
-            val saved=tuningStore.save(next,name.text.toString(),draft.snapshot(visible()))
+            val saved=tuningStore.save(next,name.text.toString(),draft.snapshot(visible()),autoSwitch.isChecked)
             val changed=saved.profile!=old.profile
             config=saved
             if(saved!=old){

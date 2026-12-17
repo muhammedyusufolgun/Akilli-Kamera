@@ -362,6 +362,63 @@ class StartupAndInferenceTest {
         }finally{prefs.edit().clear().commit()}
     }
 
+    @Test fun adaptiveSceneSwitchPersistsWithoutChangingBaseSliders(){
+        val inst=InstrumentationRegistry.getInstrumentation()
+        val ctx=inst.targetContext
+        val prefs=ctx.getSharedPreferences("MainActivity",android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        fun all(v:android.view.View):List<android.view.View> = listOf(v)+if(v is ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
+        try{
+            ActivityScenario.launch(MainActivity::class.java).use{scenario->
+                scenario.onActivity{activity->
+                    val method=MainActivity::class.java.getDeclaredMethod("settings");method.isAccessible=true
+                    val dlg=method.invoke(activity) as android.app.AlertDialog
+                    val toggle=all(dlg.window!!.decorView).filterIsInstance<android.widget.Switch>().first{it.text.toString()=="Otomatik ışık ve hassasiyet"}
+                    assertTrue(toggle.isChecked);toggle.isChecked=false
+                    dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+                }
+                inst.waitForIdleSync()
+                val current=ProfileTuningStore(prefs).current()
+                assertFalse(current.adaptive);assertEquals(PerformanceProfile.BALANCED.defaults,current.tuning)
+                scenario.recreate()
+                scenario.onActivity{activity->
+                    val method=MainActivity::class.java.getDeclaredMethod("settings");method.isAccessible=true
+                    val dlg=method.invoke(activity) as android.app.AlertDialog
+                    val toggle=all(dlg.window!!.decorView).filterIsInstance<android.widget.Switch>().first{it.text.toString()=="Otomatik ışık ve hassasiyet"}
+                    assertFalse(toggle.isChecked);toggle.isChecked=true
+                    dlg.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
+                }
+                inst.waitForIdleSync()
+                assertFalse(ProfileTuningStore(prefs).current().adaptive)
+            }
+        }finally{prefs.edit().clear().commit()}
+    }
+
+    @Test fun dimRealPhotoCorrectionLeavesOriginalAndDetectsCat(){
+        val inst=InstrumentationRegistry.getInstrumentation()
+        val original=inst.context.assets.open("object_test.jpg").use{android.graphics.BitmapFactory.decodeStream(it)}
+        val dark=Bitmap.createBitmap(original.width,original.height,Bitmap.Config.ARGB_8888)
+        val dimPaint=Paint().apply{
+            colorFilter=android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
+                .32f,0f,0f,0f,0f,0f,.32f,0f,0f,0f,0f,0f,.32f,0f,0f,0f,0f,0f,1f,0f)))
+        }
+        Canvas(dark).drawBitmap(original,0f,0f,dimPaint)
+        val sample=SceneBitmap.measure(dark)
+        val decision=ScenePolicy.decide(PerformanceProfile.BALANCED.defaults,sample,PerformanceProfile.BALANCED)
+        assertEquals(SceneLighting.DIM,decision.lighting);assertTrue(decision.needsCorrection)
+        val before=dark.getPixel(dark.width/2,dark.height/2)
+        val corrected=SceneBitmap.corrected(dark,decision)
+        try{
+            assertTrue(SceneBitmap.measure(corrected).median>sample.median)
+            assertEquals(before,dark.getPixel(dark.width/2,dark.height/2));assertFalse(dark.isRecycled)
+            FrameDetector.create(inst.targetContext).use{engine->
+                val found=engine.find(corrected,.25f)
+                android.util.Log.i("AkilliKamera","Dim scene: $sample; corrected: ${SceneBitmap.measure(corrected)}; found: $found")
+                assertTrue("Expected cat in corrected dim photograph: $found",found.any{it.name=="Kedi"})
+            }
+        }finally{corrected.recycle();dark.recycle();original.recycle()}
+    }
+
     @Test fun localEnrollmentMigrationAndIntegrity(){
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         val file=java.io.File(ctx.filesDir,"enrollments.enc")

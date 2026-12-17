@@ -19,7 +19,7 @@ enum class PerformanceProfile(
     companion object {fun from(raw:String?)=entries.firstOrNull{it.name==raw}?:BALANCED}
 }
 
-data class DetectionConfig(val profile:PerformanceProfile,val tuning:DetectionTuning,val smallLabel:String)
+data class DetectionConfig(val profile:PerformanceProfile,val tuning:DetectionTuning,val smallLabel:String,val adaptive:Boolean=true)
 
 /** The edit dialog owns an isolated draft; cancel must never modify stored settings.
  * Each selection preserves the previous profile's slider edits. */

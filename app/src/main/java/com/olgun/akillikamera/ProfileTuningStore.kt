@@ -30,10 +30,10 @@ class ProfileTuningStore(private val prefs:SharedPreferences){
     fun all()=PerformanceProfile.entries.associateWith(::read)
     fun current():DetectionConfig {
         val p=PerformanceProfile.from(prefs.getString("performance",null))
-        return DetectionConfig(p,read(p),name(prefs.getString("small_label","Nesne")?:"Nesne"))
+        return DetectionConfig(p,read(p),name(prefs.getString("small_label","Nesne")?:"Nesne"),prefs.getBoolean("adaptive_scene",true))
     }
-    fun save(active:PerformanceProfile,label:String,values:Map<PerformanceProfile,DetectionTuning>):DetectionConfig{
-        val editor=prefs.edit().putString("performance",active.name).putString("small_label",name(label))
+    fun save(active:PerformanceProfile,label:String,values:Map<PerformanceProfile,DetectionTuning>,adaptive:Boolean=prefs.getBoolean("adaptive_scene",true)):DetectionConfig{
+        val editor=prefs.edit().putString("performance",active.name).putString("small_label",name(label)).putBoolean("adaptive_scene",adaptive)
         values.forEach{(p,t)->write(editor,p,t)}
         editor.apply()
         return current()

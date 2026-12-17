@@ -70,3 +70,9 @@ Yedeklerde özellik vektörleri kompakt ikili kodlamayla saklanır; eski v1.2 ve
 - Mod seçildiğinde üç çubuk anında güncellenir. Her mod ayrı özelleştirilebilir; Uygula ile saklanır, Vazgeç değişiklikleri iptal eder. Seçili modu varsayılanlarına döndürme düğmesi vardır. v1.6'daki özel ayarlar mevcut moda taşınır.
 - Canlı kamera ve fotoğraf analizi seçili performans profiline göre çalışır; güven eşiği, kontrast ve minimum parça alanı bir kare için birlikte alınır.
 - GitHub Secrets yapılandırılmadığında ham derleme 'IMZASIZ-KURULMAZ' adıyla .bin uzantısında sunulur; yanlışlıkla Android'e yüklenemez. İmzalı yayın APK'sı ayrıca kalıcı sertifikayla hazırlanır.
+
+### v1.8
+- Ayarlarda varsayılan açık "Otomatik ışık ve hassasiyet" seçeneği. Küçük görüntü örnekleminden ışık düzeyi, kontrast ve zemin kenar değişimi ölçülür; kamera ışık sensörüne veya internete gerek yoktur.
+- Güven eşiği seçili modun taban değerinden en fazla birkaç puan (loş sahnede en çok 5 puan) azaltılır veya değişken zeminde 2 puan artırılır. Küçük nesne kontrastı tabandan en çok 10 azaltılır/18 artırılır. Çok tekdüze sahnede güven eşiği düşürülmez. Canlı analizde kademeli değişim, fotoğrafta anlık ölçüm yapılır. En küçük parça alanı taban ayar olarak kalır.
+- Dengeli/Yüksek modda düşük ışık/kontrastta algılamanın boş kaldığı veya yalnız insan bulunduğu karelerde, orijinal görüntüye dokunmadan sınırlı bir ışık düzeltmeli algılama denenir (canlıda 1,2 saniyede en fazla bir). Ekonomi ek ışık düzeltmeli çıkarım yapmaz.
+- Ekrandaki durum satırında etkin güven/kontrast ve görüntü ışık durumu gösterilir. Otomatik kip kapalıyken manuel değerler aynen uygulanır; çubuklar otomatik değişimlerden etkilenmez. Sonuçlar gerçek nesne doğruluğu veya ortam aydınlatmasının kesin ölçümü değildir.

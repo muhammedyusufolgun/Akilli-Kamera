@@ -12,8 +12,8 @@ android {
         applicationId = "com.olgun.akillikamera"
         minSdk = 28
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.7"
+        versionCode = 10
+        versionName = "1.8"
         ndk { abiFilters += if (providers.gradleProperty("armOnly").orNull=="true") listOf("arm64-v8a") else listOf("arm64-v8a","x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
