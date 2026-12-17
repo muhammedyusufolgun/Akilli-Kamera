@@ -85,21 +85,85 @@ class StartupAndInferenceTest {
 
     @Test fun historyAndReport() {
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
-        val history=NameHistory(ctx)
-        history.clear();history.start(listOf("Kalem","Kalem"));history.observe(listOf("Masa","Kalem"));history.stop()
+        var now=java.time.LocalDateTime.of(2026,12,12,11,55)
+        val history=NameHistory(ctx){now}
+        history.clear()
+        // Existing one-column history is retained without inventing a timestamp.
+        java.io.File(ctx.filesDir,"history_names.txt").writeText("Eski kayıt\n")
+        history.start(listOf("Kalem","Kalem"))
+        now=now.plusMinutes(2)
+        history.observe(listOf("Masa","Kalem"));history.stop()
         assertFalse(history.observe(listOf("Silgi")))
         assertTrue(history.recordRead(listOf("Kedi","Kalem")))
         assertFalse(history.recordRead(listOf("Kedi")))
-        assertEquals(listOf("Kalem","Masa","Kedi"),NameHistory(ctx).names())
+        val entries=NameHistory(ctx).entries()
+        assertEquals(listOf("Eski kayıt","Kalem","Masa","Kedi"),entries.map{it.name})
+        assertNull(entries[0].time)
+        assertEquals("12.12.2026 11:55",entries[1].time)
+        assertEquals("12.12.2026 11:57",entries[2].time)
+        assertEquals(entries[2].time,entries[3].time)
+        assertEquals(46368.0+715/1440.0,entries[1].excelDate()!!,.00001)
         val out=java.io.ByteArrayOutputStream()
-        ReportWriter.xlsx(out,history.names())
+        ReportWriter.xlsx(out,entries)
         val zip=java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(out.toByteArray()))
-        var sheet=""
-        zip.use { z -> while(true){val e=z.nextEntry?:break;if(e.name=="xl/worksheets/sheet1.xml")sheet=z.readBytes().toString(Charsets.UTF_8)} }
+        var sheet="";var styles=""
+        zip.use { z -> while(true){val e=z.nextEntry?:break;if(e.name=="xl/worksheets/sheet1.xml")sheet=z.readBytes().toString(Charsets.UTF_8);if(e.name=="xl/styles.xml")styles=z.readBytes().toString(Charsets.UTF_8)} }
         assertTrue(sheet.contains("Akıllı Kamera"));assertTrue(sheet.contains("Kalem"));assertTrue(sheet.contains("Masa"))
-        val pdf=java.io.ByteArrayOutputStream();ReportWriter.pdf(pdf,history.names())
+        assertTrue(sheet.contains("Nesne/Kişi"));assertTrue(sheet.contains("Zaman"))
+        assertTrue(sheet.contains("A1:B1"));assertTrue(sheet.contains("r=\"B4\" s=\"3\""))
+        assertTrue(styles.contains("dd.mm.yyyy hh:mm"))
+        val pdf=java.io.ByteArrayOutputStream();ReportWriter.pdf(pdf,entries)
         assertTrue(pdf.toByteArray().copyOfRange(0,4).contentEquals("%PDF".toByteArray()))
         history.clear()
+    }
+
+    @Test fun voiceToggleAndPhotoState() {
+        val inst=InstrumentationRegistry.getInstrumentation()
+        val ctx=inst.targetContext
+        val photo=java.io.File(ctx.cacheDir,"test_photo.jpg")
+        inst.context.assets.open("object_test.jpg").use{input->photo.outputStream().use{input.copyTo(it)}}
+        NameHistory(ctx).clear()
+        ActivityScenario.launch(MainActivity::class.java).use{scenario->
+            fun all(v:android.view.View):List<android.view.View> =
+                listOf(v)+if(v is android.view.ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
+            fun button(activity:MainActivity,name:String)=all(activity.findViewById(android.R.id.content)).filterIsInstance<android.widget.Button>().first{it.text.toString()==name}
+            scenario.onActivity{activity->
+                val speak=button(activity,"Sesli oku")
+                assertFalse(speak.isSelected)
+                speak.performClick();assertTrue(speak.isSelected)
+                speak.performClick();assertFalse(speak.isSelected)
+                val freeze=button(activity,"Dondur")
+                assertFalse(freeze.isEnabled)
+                val photoMethod=MainActivity::class.java.getDeclaredMethod("analyzePhoto",android.net.Uri::class.java)
+                photoMethod.isAccessible=true
+                photoMethod.invoke(activity,android.net.Uri.fromFile(photo))
+                assertTrue(button(activity,"Fotoğraf").isSelected)
+                assertFalse(freeze.isSelected)
+                assertFalse(freeze.isEnabled)
+            }
+            var finished=false
+            repeat(80){
+                if(!finished){
+                    android.os.SystemClock.sleep(200)
+                    scenario.onActivity{activity->
+                        finished=all(activity.findViewById(android.R.id.content)).filterIsInstance<android.widget.TextView>().any{it.text.toString().contains("Fotoğraf analizi • Tamamlandı")}
+                    }
+                }
+            }
+            assertTrue("Photo analysis did not complete",finished)
+            scenario.onActivity{activity->
+                assertTrue(button(activity,"Fotoğraf").isSelected)
+                assertFalse(button(activity,"Dondur").isSelected)
+                assertFalse(button(activity,"Dondur").isEnabled)
+                assertFalse(button(activity,"Kamera").isSelected)
+                val before=NameHistory(ctx).entries()
+                assertTrue(before.any{it.name=="Kedi" && it.time!=null})
+                button(activity,"Sıfırla").performClick()
+                assertEquals(before,NameHistory(ctx).entries())
+                assertTrue(button(activity,"Fotoğraf").isSelected)
+            }
+        }
+        NameHistory(ctx).clear();photo.delete()
     }
 
     @Test fun encryptedBackupRoundTrip() {

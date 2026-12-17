@@ -42,3 +42,9 @@ Yedeklerde özellik vektörleri kompakt ikili kodlamayla saklanır; eski v1.2 ve
 - Kamera ve fotoğraf açıldığında geçmiş otomatik kayda başlar; Kaydı Bitir ile durdurulabilir. Sesli okunan adlar da kayıt durduğunda dahi geçmişe eklenir. Aynı oturumda her ad bir kez; Geçmiş açıkken yeni satırlar güncellenir. Önceki arşiv ve Tanıt kayıt formatları korunmuştur.
 - EfficientDet Lite0 NMS modeli LiteRT CPU ile bağımsız çalışır; önceki MediaPipe motoru alternatif olarak korunur. Varsayılan güven %30, nesne görünmezse yakınlaştırılmış merkez incelenir; nesne/kişi motorları birbirinden bağımsız, Tanıt nesne eşleştirmesi çoklu bölge ve daha esnek benzerlik eşiği kullanır. Tahminler kutulu kesin sayıdan ayrılır. COCO dışındaki nesneler için Tanıt örnekleri veya sınıflandırma tahmini gerekir; görüntü koşullarına göre yanlış eşleşebilir.
 - Gerçek kedi fotoğrafı ile LiteRT çıkarım e2e testi, tarihçe ve bağımsız mod/çift dokunma testleri Android emülatöründe çalıştırılır.
+
+## v1.4
+- Sesli oku ana ekrandaki bağımsız açık/kapalı düğmedir; ayarlardaki tekrar eden ses seçeneği kaldırılmıştır. Etkin olduğu sürece değişen algılama sonuçlarını çevrimdışı Türkçe TTS seslendirir; aynı sonucu aralıksız tekrarlamaz. Kapatınca konuşma durur. Uygulama arka plandayken seslendirme duraklar.
+- Fotoğraf galeriden tek kare analizi içindir; kendi düğmesi seçili olur. Dondur sadece canlı kamerayı durdurur, tekrar dokunma canlı kamerayı açar. Fotoğraftayken Dondur devre dışıdır.
+- Sıfırla geçiş sayaç ve takiplerini sıfırlar; anlık nesne sonuçlarını, geçmişi ve Tanıt kayıtlarını silmez.
+- Her yeni geçmiş kaydında cihazın yerel tarih-saati `dd.MM.yyyy HH:mm` biçiminde saklanır. Eski tarih içermeyen kayıtlar korunur, zamanları bilinmiyor olarak gösterilir. Geçmiş ve PDF iki sütunlu; XLSX gerçek tarih-saat hücreleri, birleştirilmiş siyah başlık ve Nesne/Kişi / Zaman sütunları içerir.

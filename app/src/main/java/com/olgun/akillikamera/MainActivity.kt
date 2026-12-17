@@ -43,8 +43,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var modeButtons: List<Button>
     private lateinit var cameraButton: Button
     private lateinit var freezeButton: Button
+    private lateinit var photoButton: Button
+    private lateinit var speakButton: Button
+    private enum class ImageSource { NONE, CAMERA, FROZEN, PHOTO }
+    private var imageSource=ImageSource.NONE
     private var expanded=false
-    private var historyAdapter: ArrayAdapter<String>?=null
+    private var historyAdapter: HistoryAdapter?=null
     private var historyDialog: AlertDialog?=null
     private var speech: TextToSpeech? = null
     private var initializingSpeech = false
@@ -73,15 +77,15 @@ class MainActivity : ComponentActivity() {
     private lateinit var enrollments: EnrollmentStore
     private lateinit var recordButton: Button
     private var personal: PersonalRecognizer? = null // worker thread
-    private var pendingExport: List<String> = emptyList()
+    private var pendingExport: List<HistoryEntry> = emptyList()
     private var pendingBackup: ByteArray? = null
     private data class EnrollRequest(val type:String, val existing:Enrollment?=null)
     private var enrollRequest: EnrollRequest? = null
     private var awaitingCapturePermission=false
-    private var currentSource = "Kamera"
-    private var lastSpoken = ""
+        private var lastSpoken = ""
     private var lastSpeakTime = 0L
-    private var speakAuto = false
+    private var readingEnabled = false
+    private var foreground = false
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if(awaitingCapturePermission) {
             awaitingCapturePermission=false
@@ -153,7 +157,16 @@ class MainActivity : ComponentActivity() {
             listOf(modes.recognize,modes.small,modes.crossing).forEachIndexed { i,active -> selected(modeButtons[i],active) }
         }
         if(::cameraButton.isInitialized) selected(cameraButton,live)
-        if(::freezeButton.isInitialized) selected(freezeButton,!live && lastFrame!=null)
+        if(::freezeButton.isInitialized) {
+            selected(freezeButton,imageSource==ImageSource.FROZEN)
+            freezeButton.isEnabled=(live && lastFrame!=null) || imageSource==ImageSource.FROZEN
+            freezeButton.alpha=if(freezeButton.isEnabled) 1f else .45f
+        }
+        if(::photoButton.isInitialized) selected(photoButton,imageSource==ImageSource.PHOTO)
+        if(::speakButton.isInitialized) {
+            selected(speakButton,readingEnabled)
+            speakButton.contentDescription=if(readingEnabled)"Sesli oku, açık" else "Sesli oku, kapalı"
+        }
         if(::recordButton.isInitialized) {
             recordButton.text=if(history.recording) "Kaydı Bitir" else "Kaydet"
             selected(recordButton,history.recording)
@@ -207,8 +220,8 @@ class MainActivity : ComponentActivity() {
         val modeRow=buttons("Nesne / Kişi" to {toggleMode(0)},"Küçük nesne" to {toggleMode(1)},"Hareket / Geçiş" to {toggleMode(2)})
         modeButtons=(0..2).map{modeRow.getChildAt(it) as Button}
         panel.addView(modeRow)
-        val sourceRow=buttons("Kamera" to {startCamera()},"Dondur" to {finishRecording();stopSource();status.text="Görüntü donduruldu";updateButtons()},"Fotoğraf" to {photoPicker.launch("image/*")} )
-        cameraButton=sourceRow.getChildAt(0) as Button;freezeButton=sourceRow.getChildAt(1) as Button
+        val sourceRow=buttons("Kamera" to {startCamera()},"Dondur" to {toggleFreeze()},"Fotoğraf" to {photoPicker.launch("image/*")} )
+        cameraButton=sourceRow.getChildAt(0) as Button;freezeButton=sourceRow.getChildAt(1) as Button;photoButton=sourceRow.getChildAt(2) as Button
         panel.addView(sourceRow)
         panel.addView(buttons("Tanıt" to {enrollmentMenu()},"Ayarlar" to {settings()},"Sıfırla" to {resetCounts()}))
         summary=text("Toplam: 0 nesne",16,blue,true).apply{setPadding(dp(3),dp(2),dp(3),dp(2));maxLines=2}
@@ -217,7 +230,8 @@ class MainActivity : ComponentActivity() {
         resultScroll=ScrollView(this).apply {isFillViewport=true;setBackground(rounded(Color.WHITE,0xffe2e8f0.toInt()));addView(results,FrameLayout.LayoutParams(-1,-2))}
         panel.addView(resultScroll,LinearLayout.LayoutParams(-1,0,1f))
         // Keep the lower controls and signature visible; only the results list scrolls.
-        val recordRow=buttons("Sesli oku" to {speak(true)},"Kaydet" to {toggleRecording()},"Geçmiş" to {showHistory()},"Dışarı aktar" to {exportHistory()})
+        val recordRow=buttons("Sesli oku" to {toggleSpeech()},"Kaydet" to {toggleRecording()},"Geçmiş" to {showHistory()},"Dışarı aktar" to {exportHistory()})
+        speakButton=recordRow.getChildAt(0) as Button
         recordButton=recordRow.getChildAt(1) as Button
         panel.addView(recordRow)
         signature=text("Muhammed Yusuf OLGUN",11,muted).apply{gravity=Gravity.CENTER;setPadding(0,dp(2),0,dp(2))}
@@ -258,8 +272,8 @@ class MainActivity : ComponentActivity() {
         stopSource()
         if(!continuing) beginRecording(emptyList())
         val token=sourceRequest
-        currentSource="Kamera"; live=true;updateButtons()
-        findings=emptyList();lastFrame=null;surface.setFrame(null,emptyList(),modes.crossing,line);refresh()
+        imageSource=ImageSource.CAMERA;live=true;lastSpoken="";lastSpeakTime=0;speech?.stop()
+        findings=emptyList();lastFrame=null;surface.setFrame(null,emptyList(),modes.crossing,line);refresh();updateButtons()
         status.text="Kamera açılıyor…"
         val future=try { ProcessCameraProvider.getInstance(this) } catch(e: Exception) {
             live=false; reportError(e); return
@@ -295,17 +309,26 @@ class MainActivity : ComponentActivity() {
         },ContextCompat.getMainExecutor(this))
     }
     private fun stopSource() {
-        live=false; generation++;sourceRequest++
+        live=false; imageSource=ImageSource.NONE; generation++;sourceRequest++
         try { analysis?.clearAnalyzer(); provider?.unbindAll() } catch(e: Exception) { Log.w("AkilliKamera", "Kamera durdurma", e) }
         analysis=null
         if(::recordButton.isInitialized) updateButtons()
         if (!worker.isShutdown) worker.execute { counter.discardTracks() }
+    }
+    private fun toggleFreeze(){
+        if(imageSource==ImageSource.FROZEN){startCamera();return}
+        if(!live || lastFrame==null)return
+        finishRecording();stopSource()
+        imageSource=ImageSource.FROZEN
+        status.text="Görüntü donduruldu • Dondur ile devam edin"
+        updateButtons()
     }
     private fun createDetector(): FrameDetector = FrameDetector.create(this)
     private fun personalEngine(): PersonalRecognizer = personal ?: PersonalRecognizer(applicationContext).also { personal=it }
     private fun clearDisplay() {
         finishRecording();stopSource();findings=emptyList();passages=emptyMap();lastFrame=null
         worker.execute{counter.reset()};surface.setFrame(null,emptyList(),modes.crossing,line)
+        lastSpoken="";lastSpeakTime=0;speech?.stop()
         refresh();updateButtons();status.text="Görüntü temizlendi • Kamera veya fotoğraf seçin"
     }
     private fun processFrame(bitmap: Bitmap,token: Int,time: Long,track: Boolean) {
@@ -348,7 +371,7 @@ class MainActivity : ComponentActivity() {
                 surface.setFrame(bitmap,found,m.crossing,line); refresh()
                 if(history.recording) storeNames(found.map{it.name},false)
                 updateButtons()
-                if(speakAuto && live) speak(false)
+                speakIfEnabled()
             } else if(!bitmap.isRecycled) bitmap.recycle()
         }
     }
@@ -366,16 +389,20 @@ class MainActivity : ComponentActivity() {
     }
     private fun resetCounts() {
         generation++; worker.execute { counter.reset() }
-        findings=emptyList(); passages=emptyMap(); refresh(); surface.setFrame(lastFrame,emptyList(),modes.crossing,line)
-        toast("Sayaç sıfırlandı")
+        passages=emptyMap(); refresh(); surface.setFrame(lastFrame,findings,modes.crossing,line)
+        toast("Geçiş sayacı sıfırlandı. Nesne sayımı anlıktır; geçmiş ve Tanıt korunur.")
     }
     private fun analyzePhoto(uri: Uri) {
-        finishRecording();stopSource(); beginRecording(emptyList()); val token=generation; currentSource="Fotoğraf"; status.text="Fotoğraf inceleniyor…"
+        finishRecording();stopSource()
+        findings=emptyList();passages=emptyMap();lastFrame=null;surface.setFrame(null,emptyList(),modes.crossing,line);refresh()
+        worker.execute{counter.reset()}
+        imageSource=ImageSource.PHOTO;lastSpoken="";lastSpeakTime=0;speech?.stop()
+        beginRecording(emptyList()); val token=generation; status.text="Fotoğraf inceleniyor…";updateButtons()
         worker.execute {
             try {
                 val bitmap=decodePhoto(uri)
                 processFrame(bitmap,token,0,false)
-                runOnUiThread { if(token==generation) {finishRecording(); status.text="Fotoğraf analizi • Tamamlandı"} }
+                runOnUiThread { if(token==generation) {finishRecording(); status.text="Fotoğraf analizi • Tamamlandı";updateButtons()} }
             } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) }
         }
     }
@@ -402,53 +429,79 @@ class MainActivity : ComponentActivity() {
         val t=slider("Zemin kontrast eşiği",threshold,150,10)
         val a=slider("En küçük parça alanı (piksel)",minArea,500,3)
         box.addView(text("Bu değer, küçük nesne sayımında kaç pikselden daha küçük lekelerin/gürültünün sayılmayacağını belirler. Küçük boncuk için azaltın; toz ve gölge yanlış sayılıyorsa artırın.",11,muted))
-        val auto=CheckBox(this).apply { text="Değişiklikte otomatik sesli oku"; isChecked=speakAuto }; box.addView(auto)
         AlertDialog.Builder(this).setTitle("Algılama ayarları").setView(box).setPositiveButton("Uygula") { _,_->
-            label=name.text.toString().trim().take(40).ifBlank{"Nesne"}; confidence=(c.progress+15)/100f; threshold=t.progress+10; minArea=a.progress+3; speakAuto=auto.isChecked
+            label=name.text.toString().trim().take(40).ifBlank{"Nesne"}; confidence=(c.progress+15)/100f; threshold=t.progress+10; minArea=a.progress+3
             generation++;worker.execute{counter.discardTracks()};if(!live)reanalyzeStill()
         }.setNegativeButton("Vazgeç",null).show()
     }
-    private fun speak(manual: Boolean) {
-        if(manual) storeNames(findings.map{it.name},true)
-        if (speech == null) {
-            if (initializingSpeech) return
-            initializingSpeech = true
-            try {
-                // OnInit may be invoked before the constructor returns. Queue on the view.
-                speech = TextToSpeech(applicationContext) { code ->
-                    root.post {
-                        initializingSpeech = false
-                        if (isDestroyed) return@post
-                        try {
-                            val engine = speech
-                            val voice = if (code == TextToSpeech.SUCCESS) engine?.voices?.firstOrNull {
+    private fun toggleSpeech(){
+        readingEnabled=!readingEnabled
+        lastSpoken="";lastSpeakTime=0
+        updateButtons()
+        if(readingEnabled){
+            toast("Sesli okuma açık")
+            speakIfEnabled()
+        }else{
+            try{speech?.stop()}catch(e:Exception){Log.w("AkilliKamera","Ses durdurma",e)}
+            toast("Sesli okuma kapalı")
+        }
+    }
+    private fun speechUnavailable(message:String){
+        // Allow a retry after the user installs the Turkish offline voice.
+        val notify=readingEnabled
+        readingEnabled=false;speechReady=false;initializingSpeech=false
+        try{speech?.shutdown()}catch(e:Exception){Log.w("AkilliKamera","Ses motoru kapatma",e)}
+        speech=null;updateButtons();if(notify)toast(message)
+    }
+    private fun speakIfEnabled() {
+        if(!readingEnabled || !foreground || isDestroyed)return
+        val now=SystemClock.elapsedRealtime()
+        if(findings.isEmpty() && passages.isEmpty()){
+            // Don't announce an empty scene on every frame; allow reappearing objects to be read again.
+            if(now-lastSpeakTime>4000)lastSpoken=""
+            return
+        }
+        if(speech==null) {
+            if(initializingSpeech)return
+            initializingSpeech=true
+            try{
+                speech=TextToSpeech(applicationContext){code->
+                    root.post{
+                        initializingSpeech=false
+                        if(isDestroyed)return@post
+                        try{
+                            val engine=speech
+                            val voice=if(code==TextToSpeech.SUCCESS)engine?.voices?.firstOrNull{
                                 it.locale.language=="tr" && !it.isNetworkConnectionRequired
-                            } else null
-                            speechReady = voice != null
-                            if (voice != null) engine?.voice = voice
-                            if (speechReady) speak(manual)
-                            else if (manual) toast("Türkçe çevrimdışı ses bulunamadı. Telefonun sesli okuma ayarlarını kontrol edin.")
-                        } catch (e: Exception) {
-                            speechReady = false
-                            Log.w("AkilliKamera", "Ses motoru hazırlama", e)
-                            if (manual) toast("Ses motoru açılamadı")
+                            }else null
+                            speechReady=voice!=null
+                            if(voice!=null){engine?.voice=voice;speakIfEnabled()}
+                            else speechUnavailable("Türkçe çevrimdışı ses bulunamadı. Telefonun sesli okuma ayarlarını kontrol edin.")
+                        }catch(e:Exception){
+                            Log.w("AkilliKamera","Ses motoru hazırlama",e)
+                            speechUnavailable("Ses motoru açılamadı")
                         }
                     }
                 }
-            } catch (e: Exception) {
-                initializingSpeech = false
-                if (manual) toast("Ses motoru açılamadı")
-            }
+            }catch(e:Exception){speechUnavailable("Ses motoru açılamadı")}
             return
         }
-        if(!speechReady) { if(manual) toast("Türkçe çevrimdışı TTS sesi bulunamadı. Telefonun sesli okuma ayarlarından yükleyin."); return }
-        val visibleMessage=if(findings.isEmpty()) "Nesne bulunamadı" else findings.groupingBy{it.name}.eachCount().entries.joinToString{(n,count)->if(enrollments.all().any{it.name==n && it.type==Enrollment.FACE}) n else if(findings.any{it.name==n && it.suggestion}) "$n olabilir" else "$count adet $n"}
-        val message=visibleMessage+if(modes.crossing) ". Toplam geçiş ${passages.values.sumOf{it.forward+it.backward}}. "+passages.entries.joinToString{(n,p)->"$n, sağa ${p.forward}, sola ${p.backward}"} else ""
-        val now=SystemClock.elapsedRealtime()
-        if(manual || (message!=lastSpoken && now-lastSpeakTime>4000)) {
-            storeNames(findings.map{it.name}+passages.keys,true)
-            try { speech?.speak(message,TextToSpeech.QUEUE_FLUSH,null,"sayim"); lastSpoken=message; lastSpeakTime=now }
-            catch (e: Exception) { Log.w("AkilliKamera","Sesli okuma",e); if(manual) toast("Sesli okuma başarısız") }
+        if(!speechReady)return
+        val visibleMessage=findings.groupingBy{it.name}.eachCount().toSortedMap().entries.joinToString{(n,count)->
+            if(enrollments.all().any{it.name==n && it.type==Enrollment.FACE})n
+            else if(findings.any{it.name==n && it.suggestion})"$n olabilir"
+            else "$count adet $n"
+        }
+        val message=visibleMessage+if(modes.crossing && passages.isNotEmpty()) ". Toplam geçiş ${passages.values.sumOf{it.forward+it.backward}}. "+passages.toSortedMap().entries.joinToString{(n,p)->"$n, sağa ${p.forward}, sola ${p.backward}"} else ""
+        if(message.isBlank() || message==lastSpoken || (lastSpeakTime!=0L && now-lastSpeakTime<4000L))return
+        try{
+            val result=speech?.speak(message,TextToSpeech.QUEUE_FLUSH,null,"sayim")
+            if(result==TextToSpeech.SUCCESS){
+                lastSpoken=message;lastSpeakTime=now
+                storeNames(findings.map{it.name}+passages.keys,true)
+            }else speechUnavailable("Sesli okuma başarısız")
+        }catch(e:Exception){
+            Log.w("AkilliKamera","Sesli okuma",e);speechUnavailable("Sesli okuma başarısız")
         }
     }
     private fun beginRecording(names:List<String>) {
@@ -472,15 +525,36 @@ class MainActivity : ComponentActivity() {
         if(::history.isInitialized && history.recording)history.stop()
         if(::recordButton.isInitialized)updateButtons()
     }
-    private fun refreshHistoryDialog(){
-        val adapter=historyAdapter?:return
-        val names=history.names()
-        adapter.clear();adapter.addAll(if(names.isEmpty())listOf("Henüz kayıt yok.")else names);adapter.notifyDataSetChanged()
+    /** A two-column row that keeps timestamps readable on narrow Android screens. */
+    private fun historyRow(name:String,time:String,heading:Boolean=false):LinearLayout=
+        LinearLayout(this).apply{
+            orientation=LinearLayout.HORIZONTAL
+            gravity=Gravity.CENTER_VERTICAL
+            setPadding(dp(8),dp(4),dp(8),dp(4))
+            if(heading)setBackgroundColor(0xffe2e8f0.toInt())
+            val left=text(name,if(heading)13 else 14,ink,heading).apply{gravity=Gravity.CENTER_VERTICAL}
+            val right=text(time,if(heading)13 else 12,ink,heading).apply{gravity=Gravity.CENTER_VERTICAL or Gravity.END}
+            addView(left,LinearLayout.LayoutParams(0,-2,1f))
+            addView(right,LinearLayout.LayoutParams(dp(124),-2))
+            minimumHeight=dp(40)
+        }
+    private inner class HistoryAdapter(initial:List<HistoryEntry>):BaseAdapter(){
+        private var rows=initial
+        fun update(next:List<HistoryEntry>){rows=next;notifyDataSetChanged()}
+        override fun getCount()=rows.size.coerceAtLeast(1)
+        override fun getItem(position:Int):HistoryEntry?=rows.getOrNull(position)
+        override fun getItemId(position:Int)=position.toLong()
+        override fun isEnabled(position:Int)=false
+        override fun getView(position:Int,convertView:View?,parent:ViewGroup?):View{
+            val item=getItem(position)
+            return historyRow(item?.name?:"Henüz kayıt yok.",item?.displayTime?:"")
+        }
     }
+    private fun refreshHistoryDialog(){historyAdapter?.update(history.entries())}
     private fun showHistory(){
-        val names=history.names()
         val list=ListView(this)
-        val adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,ArrayList(if(names.isEmpty())listOf("Henüz kayıt yok.")else names))
+        list.addHeaderView(historyRow("Nesne/Kişi","Zaman",true),null,false)
+        val adapter=HistoryAdapter(history.entries())
         list.adapter=adapter;historyAdapter=adapter
         val dlg=AlertDialog.Builder(this).setTitle("Geçmiş").setView(list)
             .setNeutralButton("Temizle"){_,_->AlertDialog.Builder(this).setMessage("Tüm geçmiş silinsin mi?").setPositiveButton("Sil"){_,_->finishRecording();history.clear();toast("Geçmiş silindi")}.setNegativeButton("Vazgeç",null).show()}
@@ -488,14 +562,14 @@ class MainActivity : ComponentActivity() {
         historyDialog=dlg;dlg.setOnDismissListener{historyAdapter=null;historyDialog=null};dlg.show()
     }
     private fun exportHistory(){
-        val names=history.names()
+        val names=history.entries()
         if(names.isEmpty()){toast("Önce Kaydet ile geçmiş oluşturun");return}
         pendingExport=names
         AlertDialog.Builder(this).setTitle("Geçmişi dışarı aktar").setItems(arrayOf("Excel (.xlsx)","PDF (.pdf)")){_,i->
             if(i==0)xlsxPicker.launch("Akilli-Kamera-Gecmis.xlsx") else pdfPicker.launch("Akilli-Kamera-Gecmis.pdf")
         }.show()
     }
-    private fun writeReport(uri:Uri,pdf:Boolean,names:List<String>){
+    private fun writeReport(uri:Uri,pdf:Boolean,names:List<HistoryEntry>){
         worker.execute{
             try{ contentResolver.openOutputStream(uri)?.use{out->if(pdf)ReportWriter.pdf(out,names)else ReportWriter.xlsx(out,names)}?:error("Dosya açılamadı")
                 runOnUiThread{toast("Rapor kaydedildi")}
@@ -624,17 +698,23 @@ class MainActivity : ComponentActivity() {
     private fun reportError(e: Throwable) {
         Log.e("AkilliKamera", "Kamera veya model hatası", e)
         runOnUiThread { if(!isDestroyed) {
-            if(live) stopSource()
+            if(live)stopSource()
+            if(imageSource==ImageSource.PHOTO && lastFrame==null)imageSource=ImageSource.NONE
             finishRecording();updateButtons()
             status.text="Analiz hatası: ${e.javaClass.simpleName} • ${e.message?.take(100).orEmpty()}"
         } }
     }
     override fun onStart(){
         super.onStart()
+        foreground=true
         if(::history.isInitialized && live && resumeRecording){history.resume();updateButtons()}
         resumeRecording=false
+        if(lastFrame!=null)speakIfEnabled()
     }
     override fun onStop() {
+        foreground=false
+        try{speech?.stop()}catch(e:Exception){Log.w("AkilliKamera","Ses durdurma",e)}
+        lastSpoken="";lastSpeakTime=0
         resumeRecording=live && history.recording
         finishRecording();super.onStop()
     }
