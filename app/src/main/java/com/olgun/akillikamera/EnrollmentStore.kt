@@ -36,13 +36,14 @@ object Matching {
 
 /** Private local templates. Only normalized feature vectors and user-supplied labels are kept, not photos. */
 class EnrollmentStore(context: Context) {
-    companion object { const val MAX_RECORDS=250; const val MAX_SAMPLES=5; const val MAX_BACKUP=12*1024*1024; private const val SCHEMA=1 }
+    companion object { const val MAX_RECORDS=250; const val MAX_SAMPLES=5; const val MAX_BACKUP=24*1024*1024; private const val SCHEMA=1 }
     private val file=File(context.filesDir,"enrollments.json")
     @Volatile private var entries:List<Enrollment> = try { if(file.exists()) decode(file.readText()) else emptyList() } catch(e:Exception){ emptyList() }
     fun all():List<Enrollment> = entries
     @Synchronized fun save(list:List<Enrollment>) {
         require(list.size<=MAX_RECORDS){"En fazla $MAX_RECORDS tanıt kaydı oluşturabilirsiniz."}
         val encoded=encode(list)
+        require(encoded.toByteArray(Charsets.UTF_8).size<MAX_BACKUP-64){"Tanıt yedek boyutu sınırına ulaşıldı"}
         val tmp=File(file.parentFile,file.name+".tmp");tmp.writeText(encoded)
         check(tmp.renameTo(file)) { "Kayıt dosyası değiştirilemedi" }
         entries=list
@@ -51,7 +52,11 @@ class EnrollmentStore(context: Context) {
         val a=JSONArray()
         list.forEach { e ->
             val vs=JSONArray()
-            e.samples.forEach { f -> val v=JSONArray(); f.forEach{v.put(it.toDouble())};vs.put(v) }
+            e.samples.forEach { f ->
+                val buffer=java.nio.ByteBuffer.allocate(f.size*4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                f.forEach{buffer.putFloat(it)}
+                vs.put(java.util.Base64.getEncoder().encodeToString(buffer.array()))
+            }
             a.put(JSONObject().put("id",e.id).put("name",e.name).put("type",e.type).put("samples",vs))
         }
         return JSONObject().put("schema",SCHEMA).put("modelId","sface2021-mobilenetv3small-v1").put("records",a).toString()
@@ -64,7 +69,19 @@ class EnrollmentStore(context: Context) {
             val e=a.getJSONObject(i);val id=e.getString("id");val name=e.getString("name").trim();val type=e.getString("type")
             require(id.length<=64 && name.isNotBlank() && name.length<=80 && name.none{it.isISOControl()} && type in listOf(Enrollment.FACE,Enrollment.OBJECT))
             val vs=e.getJSONArray("samples");require(vs.length() in 1..MAX_SAMPLES)
-            val samples=(0 until vs.length()).map { j -> val v=vs.getJSONArray(j);require(v.length() in 16..2048);FloatArray(v.length()){ k->v.getDouble(k).toFloat().also{require(it.isFinite() && kotlin.math.abs(it)<=1000f)} } }
+            val samples=(0 until vs.length()).map { j ->
+                val v=vs.get(j)
+                val sample=if(v is String){
+                    val data=java.util.Base64.getDecoder().decode(v);require(data.size in 64..8192 && data.size%4==0)
+                    val buffer=java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    FloatArray(data.size/4){buffer.float}
+                }else{
+                    val a=v as JSONArray;require(a.length() in 16..2048)
+                    FloatArray(a.length()){k->a.getDouble(k).toFloat()}
+                }
+                require(sample.all{it.isFinite() && kotlin.math.abs(it)<=1000f})
+                sample
+            }
             Enrollment(id,name,type,samples)
         }
         require(records.map{it.id}.distinct().size==records.size){"Tekrarlı kayıt kimliği"}

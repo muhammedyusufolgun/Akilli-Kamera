@@ -32,3 +32,6 @@ Başlangıç ekranı kamera izni ve ses motoru olmadan güvenli açılır. Kamer
 - Tanıt benzerlik eşikleri deneysel; benzer yüzler veya nesneler yanlış eşleşebilir, ışık ve açı sonucu etkiler. İzinli kayıtlı kişiler dışında kimlik araması yapılmaz. Arşiv ve geçmiş yereldir; kişisel bilgiler dışarı aktarılırken kullanıcı sorumluluğunda parola veya dosya konumu seçilir.
 - OpenCV 4.12.0, model kaynakları: https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet ve https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface. Model lisansları APK içine dahil edilir.
 - Android cihaz testleri; x86_64 emülatöründe MediaPipe yerel ARM64 çıkarımı atlanır, arayüz/raporlama/yedek testlerine devam edilir.
+
+### v1.2.1
+Yedeklerde özellik vektörleri kompakt ikili kodlamayla saklanır; eski v1.2 vektör dizileri de içe aktarılabilir. 24 MB yedek sınırı doğrulanır. Tanıtılan kişiler sesli okunurken yalnızca kayıtlı adları söylenir. OpenCV yüz modelleri için boş fotoğrafın reddedilmesini denetleyen emülatör testi eklendi.

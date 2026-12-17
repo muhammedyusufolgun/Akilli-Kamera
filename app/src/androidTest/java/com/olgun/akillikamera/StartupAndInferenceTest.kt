@@ -71,6 +71,21 @@ class StartupAndInferenceTest {
         store.save(emptyList())
     }
 
+    @Test fun faceModelsLoadAndRejectBlankPhoto() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val blank=Bitmap.createBitmap(320,320,Bitmap.Config.ARGB_8888)
+        blank.eraseColor(Color.WHITE)
+        PersonalRecognizer(context).use{ recognizer->
+            try {
+                recognizer.sample(blank,Enrollment.FACE)
+                fail("A blank image must not enroll as a face")
+            } catch(e:IllegalArgumentException) {
+                assertTrue(e.message.orEmpty().contains("net yüz"))
+            }
+        }
+        blank.recycle()
+    }
+
     @Test fun recordMediaPipeBitmapOwnership() {
         val disposable = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
         BitmapImageBuilder(disposable).build().close()

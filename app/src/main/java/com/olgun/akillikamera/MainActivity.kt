@@ -388,7 +388,7 @@ class MainActivity : ComponentActivity() {
         }
         if(!speechReady) { if(manual) toast("Türkçe çevrimdışı TTS sesi bulunamadı. Telefonun sesli okuma ayarlarından yükleyin."); return }
         val message=if(mode==2) "Toplam geçiş ${passages.values.sumOf{it.forward+it.backward}}. "+passages.entries.joinToString{(n,p)->"$n, sağa ${p.forward}, sola ${p.backward}"} else
-            if(findings.isEmpty()) "Nesne bulunamadı" else findings.groupingBy{it.name}.eachCount().entries.joinToString{(n,count)->"$count adet $n"}
+            if(findings.isEmpty()) "Nesne bulunamadı" else findings.groupingBy{it.name}.eachCount().entries.joinToString{(n,count)->if(enrollments.all().any{it.name==n && it.type==Enrollment.FACE}) n else if(findings.any{it.name==n && it.suggestion}) "$n olabilir" else "$count adet $n"}
         val now=SystemClock.elapsedRealtime()
         if(manual || (message!=lastSpoken && now-lastSpeakTime>4000)) {
             try { speech?.speak(message,TextToSpeech.QUEUE_FLUSH,null,"sayim"); lastSpoken=message; lastSpeakTime=now }
