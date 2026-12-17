@@ -61,11 +61,15 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: gradle --no-daemon connectedDebugAndroidTest
+          script: |
+            result=0
+            gradle --no-daemon connectedDebugAndroidTest || result=$?
+            timeout 15s adb logcat -d -s AkilliKamera AndroidRuntime > emulator-log.txt || true
+            exit "$result"
       - name: Save emulator logs
         if: always()
         run: |
-          adb logcat -d -s AkilliKamera AndroidRuntime > emulator-log.txt || true
+          if [ ! -f emulator-log.txt ]; then timeout 10s adb logcat -d -s AkilliKamera AndroidRuntime > emulator-log.txt || true; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
