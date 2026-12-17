@@ -26,6 +26,26 @@ class CountingTest {
         repeat(5){counter.update(listOf(car(.63f)),1200L+it*150,.5f)}
         assertEquals(Passage(1,0),counter.snapshot()["Araba"])
     }
+    @Test fun geometryPreservesWideAndTallImages(){
+        val wide=ModelGeometry.of(1280,640,320)
+        assertEquals(160,wide.scaledHeight);assertEquals(80,wide.top)
+        val f=Finding("Kedi",.8f,.1f,.30f,.3f,.60f)
+        val box=wide.original(f)!!
+        assertEquals(.10f,box.t,.0001f);assertEquals(.70f,box.b,.0001f)
+        val tall=ModelGeometry.of(640,1280,320)
+        assertEquals(80,tall.left)
+        assertNull(tall.original(Finding("Hata",.8f,0f,0f,.2f,.3f)))
+        val right=ScanRegion.regions.last().project(Finding("Kedi",.9f,0f,0f,1f,1f))
+        assertEquals(.36f,right.l,.0001f);assertEquals(1f,right.r,.0001f)
+    }
+
+    @Test fun mergesDuplicateDetectionsButKeepsSeparateObjects(){
+        val left=Finding("Kedi",.9f,.05f,.1f,.4f,.9f)
+        val nested=Finding("Kedi",.7f,.10f,.18f,.38f,.85f)
+        val right=Finding("Kedi",.8f,.57f,.2f,.88f,.8f)
+        assertEquals(2,mergeDetections(listOf(left,nested,right)).size)
+        assertEquals(listOf("Kedi"),listOf(left,right,Finding("Tahmin",.8f,0f,0f,1f,1f,true)).confirmedNames())
+    }
     @Test fun countsSeparatePieces() {
         val p = IntArray(100*100) { -1 }
         for (i in 0 until 27) {

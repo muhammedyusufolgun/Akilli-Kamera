@@ -2,6 +2,10 @@ package com.olgun.akillikamera
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
 import org.tensorflow.lite.Interpreter
 import org.tensorflow.lite.DataType
 import java.nio.ByteBuffer
@@ -28,6 +32,9 @@ class LiteObjectDetector(context:Context):AutoCloseable {
     private val maxResults=engine.getOutputTensor(boxIndex).shape()[1]
     private val input=ByteBuffer.allocateDirect(size*size*3).order(ByteOrder.nativeOrder())
     private val pixels=IntArray(size*size)
+    private val tensorBitmap=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888)
+    private val tensorCanvas=Canvas(tensorBitmap)
+    private val tensorPaint=Paint(Paint.FILTER_BITMAP_FLAG)
     private val boxes=Array(1){Array(maxResults){FloatArray(4)}}
     private val categories=Array(1){FloatArray(maxResults)}
     private val scores=Array(1){FloatArray(maxResults)}
@@ -37,9 +44,10 @@ class LiteObjectDetector(context:Context):AutoCloseable {
         check(engine.getOutputTensor(boxIndex).shape().contentEquals(intArrayOf(1,maxResults,4)))
     }
     fun find(frame:Bitmap,threshold:Float):List<Finding>{
-        val image=Bitmap.createScaledBitmap(frame,size,size,true)
-        try{image.getPixels(pixels,0,size,0,0,size,size)}
-        finally{if(image!==frame)image.recycle()}
+        val geometry=ModelGeometry.of(frame.width,frame.height,size)
+        tensorCanvas.drawColor(Color.BLACK)
+        tensorCanvas.drawBitmap(frame,null,Rect(geometry.left,geometry.top,geometry.left+geometry.scaledWidth,geometry.top+geometry.scaledHeight),tensorPaint)
+        tensorBitmap.getPixels(pixels,0,size,0,0,size,size)
         input.rewind()
         for(c in pixels){input.put((c shr 16 and 255).toByte());input.put((c shr 8 and 255).toByte());input.put((c and 255).toByte())}
         input.rewind()
@@ -51,8 +59,8 @@ class LiteObjectDetector(context:Context):AutoCloseable {
             val b=boxes[0][i]
             if(!b.all{it.isFinite()})return@mapNotNull null
             val f=Finding(TurkishLabels.translate(label),score,b[1].coerceIn(0f,1f),b[0].coerceIn(0f,1f),b[3].coerceIn(0f,1f),b[2].coerceIn(0f,1f))
-            f.takeIf{it.r>it.l && it.b>it.t}
+            geometry.original(f)
         }
     }
-    override fun close(){engine.close()}
+    override fun close(){engine.close();tensorBitmap.recycle()}
 }

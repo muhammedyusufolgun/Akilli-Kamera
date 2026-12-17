@@ -120,12 +120,11 @@ class NameHistory(context: Context,private val now:()->LocalDateTime={LocalDateT
 
 object ReportWriter {
     const val TITLE="Akıllı Kamera"
+    val formats=listOf("Excel (.xlsx)","PDF (.pdf)")
     private fun xml(s:String)=s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&apos;")
     private data class Cell(val text:String="",val number:Double?=null,val date:Boolean=false)
     fun xlsx(out:OutputStream, rows:List<HistoryEntry>)=workbook(out,listOf("Nesne/Kişi","Zaman"),listOf(48,27),
         rows.map{listOf(Cell(it.name),Cell(number=it.excelDate(),date=true))})
-    fun statisticsXlsx(out:OutputStream,rows:List<Statistic>)=workbook(out,listOf("Nesne/Kişi","En yüksek adet","Sağa geçiş","Sola geçiş"),listOf(42,22,19,19),
-        rows.map{listOf(Cell(it.name),Cell(number=it.max.toDouble()),Cell(number=it.forward.toDouble()),Cell(number=it.backward.toDouble()))})
     private fun workbook(out:OutputStream,headers:List<String>,widths:List<Int>,rows:List<List<Cell>>) {
         val end=('A'.code+headers.size-1).toChar()
         ZipOutputStream(out).use { zip ->
@@ -161,8 +160,6 @@ object ReportWriter {
         }
     }
     fun pdf(out:OutputStream,rows:List<HistoryEntry>)=pdfTable(out,listOf("Nesne/Kişi","Zaman"),listOf(333f,198f),rows.map{listOf(it.name,it.displayTime)})
-    fun statisticsPdf(out:OutputStream,rows:List<Statistic>)=pdfTable(out,listOf("Nesne/Kişi","En yüksek adet","Sağa geçiş","Sola geçiş"),
-        listOf(225f,116f,95f,95f),rows.map{listOf(it.name,it.max.toString(),it.forward.toString(),it.backward.toString())})
     private fun pdfTable(out:OutputStream,headers:List<String>,widths:List<Float>,rows:List<List<String>>){
         val doc=PdfDocument()
         try{

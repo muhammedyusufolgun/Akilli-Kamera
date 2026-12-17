@@ -6,7 +6,7 @@ enum class PerformanceProfile(
     val enhanced:Boolean,val description:String
 ){
     ECONOMY("Ekonomi",650,640,480,2,1,false,"Daha seyrek analiz, düşük çözünürlük"),
-    BALANCED("Dengeli",250,960,720,4,2,true,"Günlük kullanım; hız ve doğruluk dengesi"),
-    HIGH("Yüksek hassasiyet",120,1280,960,8,3,true,"Daha sık ve ayrıntılı analiz; daha fazla pil kullanabilir");
+    BALANCED("Dengeli",250,960,720,5,3,true,"Günlük kullanım; hız ve doğruluk dengesi"),
+    HIGH("Yüksek hassasiyet",120,1280,960,8,7,true,"Daha sık ve ayrıntılı analiz; daha fazla pil kullanabilir");
     companion object {fun from(raw:String?)=entries.firstOrNull{it.name==raw}?:BALANCED}
 }

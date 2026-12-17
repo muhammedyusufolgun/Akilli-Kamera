@@ -16,13 +16,23 @@ fun overlap(a:Finding,b:Finding):Float {
     val areaA=(a.r-a.l)*(a.b-a.t);val areaB=(b.r-b.l)*(b.b-b.t)
     return if(areaA+areaB-intersection>0) intersection/(areaA+areaB-intersection) else 0f
 }
+fun intersectionOverSmaller(a:Finding,b:Finding):Float{
+    val intersection=(min(a.r,b.r)-max(a.l,b.l)).coerceAtLeast(0f)*(min(a.b,b.b)-max(a.t,b.t)).coerceAtLeast(0f)
+    val smaller=min((a.r-a.l)*(a.b-a.t),(b.r-b.l)*(b.b-b.t))
+    return if(smaller>0)intersection/smaller else 0f
+}
 fun combineFindings(recognized:List<Finding>,small:List<Finding>):List<Finding> =
     recognized+small.filter{ candidate->recognized.none{ known->overlap(candidate,known)>.35f } }
 fun mergeDetections(items:List<Finding>):List<Finding> {
     val result=mutableListOf<Finding>()
     for(f in items.sortedByDescending{it.confidence?:0f}) {
         if(f.r<=f.l || f.b<=f.t || f.name.isBlank() || f.name=="???")continue
-        if(result.none{overlap(it,f)>.65f || (it.name==f.name && overlap(it,f)>.4f)}) result.add(f)
+        if(result.none{other->
+            val iou=overlap(other,f)
+            val same=other.name==f.name
+            val ratio=min((other.r-other.l)*(other.b-other.t),(f.r-f.l)*(f.b-f.t))/max((other.r-other.l)*(other.b-other.t),(f.r-f.l)*(f.b-f.t))
+            iou>.75f || (same && (iou>.4f || ratio>.30f && intersectionOverSmaller(other,f)>.85f))
+        }) result.add(f)
     }
     return result
 }

@@ -57,3 +57,9 @@ Yedeklerde özellik vektörleri kompakt ikili kodlamayla saklanır; eski v1.2 ve
 - Yayın için tek, kalıcı PKCS12 anahtarı kullanılır. GitHub Actions gizli değişkenleri SMARTCAM_KEYSTORE_B64 ve SMARTCAM_KEYSTORE_PASSWORD yapılandırılabilir. Bunlar yoksa CI yalnızca imzasız APK üretir; ayrı olarak aynı özel yayın anahtarıyla imzalanmalıdır. Anahtarı depoya eklemeyin.
 - Önceki debug imzalı sürümden geçerken Tanıt ve geçmiş yedeğini dışarı aktarın; farklı imza nedeniyle kaldırıp yeniden kurmak gerekebilir.
 - İstatistikler kayıt açıkken ölçülen en yüksek eşzamanlı adet ve birikimli çizgi geçişleridir; tüm benzersiz nesnelerin kesin sayısı değildir.
+
+### v1.6
+- Geçmiş ve Dışarı aktar sadeleştirildi: yalnızca iki sütunlu Geçmiş Excel ve PDF raporları seçilebilir. İstatistik arayüzü/raporları ve arka planda istatistik biriktirme kaldırıldı; canlı adet ve çizgi geçiş sayaçları korunur. Mevcut geçmiş ve Tanıt kayıtları değişmeden kalır.
+- Nesne tanıma: ikinci motor artık ilk algılanan nesne yüzünden atlanmaz; Dengeli mod dönüşümlü olarak görüntünün merkez ve köşelerini, Yüksek hassasiyet daha fazla bölgeyi tarar. Fotoğrafta tüm beş örtüşen bölge analiz edilir. Model girdisinde en-boy oranı korunur, çerçeveler gerçek konuma dönüştürülür; örtüşen yinelenen kutular birleştirilir.
+- Varsayılan algılama güveni %25; ayarlar kalıcıdır. Görüntü sınıflandırma tahmini kesin nesne sayısı veya doğrulanmış geçmiş satırı değildir. Canlı görüntüde önceki bitmap güvenle serbest bırakılır.
+- Önceki kalıcı yayın anahtarı ile imzalanınca v1.5 üzerine güncelleme kurulabilir. GitHub'dan indirilen IMZASIZ paketi Android'e kurmayın; doğrulanmış imzalı yayın APK'sını kullanın.

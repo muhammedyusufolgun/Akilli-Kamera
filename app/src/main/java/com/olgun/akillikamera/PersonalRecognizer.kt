@@ -91,7 +91,7 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
     fun classify(frame:Bitmap,min:Float):Finding? {
         val engine=classifier?:ImageClassifier.createFromOptions(context,
             ImageClassifier.ImageClassifierOptions.builder().setBaseOptions(BaseOptions.builder().setModelAssetPath("efficientnet_lite0.tflite").build())
-                .setRunningMode(RunningMode.IMAGE).setMaxResults(1).setScoreThreshold(max(.35f,min)).build()).also{classifier=it}
+                .setRunningMode(RunningMode.IMAGE).setMaxResults(1).setScoreThreshold(.15f).build()).also{classifier=it}
         val bmp=crop(frame,center)
         try {
             val image=BitmapImageBuilder(bmp).build()
@@ -120,7 +120,7 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
         catch(e:LinkageError){android.util.Log.w("AkilliKamera","Kişi motoru",e)}
         val objects=entries.filter{it.type==Enrollment.OBJECT}
         if(objects.isNotEmpty()) try {
-            val candidates=result.indices.filter{ result[it].name!="İnsan" && entries.none{e->e.type==Enrollment.FACE && e.name==result[it].name} }.take(profile.maxObjectCandidates)
+            val candidates=result.indices.filter{ result[it].name!="İnsan" && entries.none{e->e.type==Enrollment.FACE && e.name==result[it].name} }.sortedByDescending{result[it].confidence?:0f}.take(profile.maxObjectCandidates)
             for(i in candidates) {
                 val box=result[i]
                 val known=Matching.find(vector(frame,box),objects,Enrollment.OBJECT,.79f,.04f)?:continue
@@ -128,7 +128,7 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
             }
             // Unknown objects need not belong to COCO. Try centered regions even
             // when another object or an enrolled face is present.
-            val windows=listOf(center,Finding("",null,.24f,.24f,.76f,.76f),Finding("",null,0f,0f,1f,1f)).take(profile.maxWindows)
+            val windows=(listOf(center,Finding("",null,.24f,.24f,.76f,.76f))+ScanRegion.regions.drop(1).map{Finding("",null,it.left,it.top,it.right,it.bottom)}+Finding("",null,0f,0f,1f,1f)).take(profile.maxWindows)
             val best=windows.mapNotNull { window ->
                 // Avoid treating an overlapping known face as an enrolled object.
                 if(result.any{ r-> (r.name=="İnsan" || entries.any{it.type==Enrollment.FACE && it.name==r.name}) && overlap(r,window)>.45f }) null

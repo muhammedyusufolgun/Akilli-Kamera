@@ -57,6 +57,69 @@ class StartupAndInferenceTest {
         assertFalse(image.isRecycled);image.recycle()
     }
 
+    @Test fun twoRealObjectsInWideImage(){
+        val inst=InstrumentationRegistry.getInstrumentation()
+        val image=inst.context.assets.open("object_test.jpg").use{android.graphics.BitmapFactory.decodeStream(it)}
+        // The same real photograph is placed at two distinct sizes/positions.
+        val wide=Bitmap.createBitmap(900,400,Bitmap.Config.ARGB_8888)
+        Canvas(wide).apply{
+            drawColor(Color.WHITE)
+            drawBitmap(image,null,android.graphics.Rect(0,0,400,400),Paint(Paint.FILTER_BITMAP_FLAG))
+            drawBitmap(image,null,android.graphics.Rect(605,75,880,350),Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+        FrameDetector.create(inst.targetContext).use{engine->
+            val found=engine.scan(wide,.20f,PerformanceProfile.HIGH,still=true)
+            android.util.Log.i("AkilliKamera","Wide photo results: $found")
+            assertTrue("Left real cat missing: $found",found.any{it.name=="Kedi" && it.x<.48f})
+            assertTrue("Right real cat missing: $found",found.any{it.name=="Kedi" && it.x>.62f})
+        }
+        assertFalse(wide.isRecycled);image.recycle();wide.recycle()
+    }
+
+    @Test fun liveCameraPublishesFrame(){
+        val inst=InstrumentationRegistry.getInstrumentation()
+        val ctx=inst.targetContext
+        org.junit.Assume.assumeTrue(ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY))
+        inst.uiAutomation.grantRuntimePermission(ctx.packageName,android.Manifest.permission.CAMERA)
+        ActivityScenario.launch(MainActivity::class.java).use{scenario->
+            fun all(v:android.view.View):List<android.view.View> = listOf(v)+if(v is ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
+            scenario.onActivity{activity->
+                all(activity.findViewById(android.R.id.content)).filterIsInstance<android.widget.Button>().first{it.text.toString()=="Kamera"}.performClick()
+            }
+            var ready=false
+            var detail=""
+            repeat(120){
+                if(!ready){
+                    android.os.SystemClock.sleep(250)
+                    scenario.onActivity{activity->
+                        val field=MainActivity::class.java.getDeclaredField("lastFrame");field.isAccessible=true
+                        val bitmap=field.get(activity) as? Bitmap
+                        ready=bitmap!=null && !bitmap.isRecycled && bitmap.width>0 && bitmap.height>0
+                        detail=all(activity.findViewById(android.R.id.content)).filterIsInstance<android.widget.TextView>().joinToString(" | "){it.text.toString()}
+                    }
+                }
+            }
+            assertTrue("Camera did not publish a valid image: $detail",ready)
+        }
+    }
+
+    @Test fun historyMenuHasNoStatistics(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        NameHistory(ctx).clear()
+        ActivityScenario.launch(MainActivity::class.java).use{scenario->
+            scenario.onActivity{activity->
+                val show=MainActivity::class.java.getDeclaredMethod("showHistory");show.isAccessible=true;show.invoke(activity)
+                val field=MainActivity::class.java.getDeclaredField("historyDialog");field.isAccessible=true
+                val dialog=field.get(activity) as android.app.AlertDialog
+                fun all(v:android.view.View):List<android.view.View> = listOf(v)+if(v is ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
+                val labels=all(dialog.window!!.decorView).filterIsInstance<android.widget.TextView>().map{it.text.toString()}
+                assertTrue(labels.contains("Filtreyi aktar"));assertTrue(labels.contains("İçeri aktar"))
+                assertTrue(labels.none{it.contains("İstatistik")})
+                dialog.dismiss()
+            }
+        }
+    }
+
     @Test fun independentModeButtonsAndFullscreen() {
         ActivityScenario.launch(MainActivity::class.java).use{ scenario->
             scenario.onActivity{activity->
@@ -201,7 +264,7 @@ class StartupAndInferenceTest {
         assertTrue(PerformanceProfile.ECONOMY.intervalMs>PerformanceProfile.HIGH.intervalMs)
     }
 
-    @Test fun historyImportFilterAndStatistics(){
+    @Test fun historyImportFilterAndFormats(){
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         val history=NameHistory(ctx);history.clear()
         val old=HistoryEntry("Kalem",null)
@@ -214,18 +277,10 @@ class StartupAndInferenceTest {
         assertEquals(4,history.importRows(imported));assertEquals(0,history.importRows(imported))
         assertEquals(listOf(last,first,first,old),HistoryFilter().apply(history.entries()))
         assertEquals(listOf(first,first),HistoryFilter(query="insan",from=java.time.LocalDate.of(2026,12,12),to=java.time.LocalDate.of(2026,12,12)).apply(history.entries()))
-        val stat=StatisticsStore(ctx);stat.clear();stat.start(emptyMap())
-        val finding=Finding("Kedi",.9f,.1f,.1f,.2f,.2f)
-        stat.observe(listOf(finding,finding),mapOf("Kedi" to Passage(1,0)))
-        stat.observe(listOf(finding),mapOf("Kedi" to Passage(1,0)))
-        stat.observe(listOf(finding),mapOf("Kedi" to Passage(1,1)));stat.flush()
-        val stats=StatisticsStore(ctx).list()
-        assertEquals(listOf(Statistic("Kedi",2,1,1)),stats)
-        val report=java.io.ByteArrayOutputStream();ReportWriter.statisticsXlsx(report,stats)
-        try{HistoryImport.read(java.io.ByteArrayInputStream(report.toByteArray()));fail("Statistics not history")}catch(_:IllegalArgumentException){}
-        val pdf=java.io.ByteArrayOutputStream();ReportWriter.statisticsPdf(pdf,stats)
+        assertEquals(listOf("Excel (.xlsx)","PDF (.pdf)"),ReportWriter.formats)
+        val pdf=java.io.ByteArrayOutputStream();ReportWriter.pdf(pdf,rows)
         assertTrue(pdf.toByteArray().copyOfRange(0,4).contentEquals("%PDF".toByteArray()))
-        stat.clear();history.clear()
+        history.clear()
     }
 
     @Test fun localEnrollmentMigrationAndIntegrity(){
