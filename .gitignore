@@ -3,3 +3,8 @@
 local.properties
 **/build/
 *.iml
+*.jks
+*.p12
+*.keystore
+*.pass
+signing/

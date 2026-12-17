@@ -23,15 +23,7 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
     private var faceRecognizer:FaceRecognizerSF?=null
     private var embedder:ImageEmbedder?=null
     private var classifier:ImageClassifier?=null
-    private fun assetFile(asset:String):String {
-        val file=File(context.filesDir,asset)
-        if(!file.exists() || file.length()<10000) {
-            val tmp=File(context.filesDir,asset+".tmp")
-            context.assets.open(asset).use{input->tmp.outputStream().use{input.copyTo(it)}}
-            check(tmp.renameTo(file))
-        }
-        return file.absolutePath
-    }
+    private fun assetFile(asset:String)=VerifiedAssets.copy(context,asset,File(context.filesDir,asset)).absolutePath
     private fun faceSetup(){
         if(faceDetector!=null && faceRecognizer!=null)return
         check(OpenCVLoader.initLocal()){"Yüz tanıma kütüphanesi yüklenemedi"}
@@ -111,7 +103,7 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
             }finally{image.close()}
         }finally{if(!bmp.isRecycled)bmp.recycle()}
     }
-    fun match(frame:Bitmap,found:List<Finding>,entries:List<Enrollment>):List<Finding> {
+    fun match(frame:Bitmap,found:List<Finding>,entries:List<Enrollment>,profile:PerformanceProfile=PerformanceProfile.HIGH):List<Finding> {
         if(entries.isEmpty())return found
         val result=found.toMutableList()
         if(entries.any{it.type==Enrollment.FACE}) try {
@@ -128,7 +120,7 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
         catch(e:LinkageError){android.util.Log.w("AkilliKamera","Kişi motoru",e)}
         val objects=entries.filter{it.type==Enrollment.OBJECT}
         if(objects.isNotEmpty()) try {
-            val candidates=result.indices.filter{ result[it].name!="İnsan" && entries.none{e->e.type==Enrollment.FACE && e.name==result[it].name} }.take(8)
+            val candidates=result.indices.filter{ result[it].name!="İnsan" && entries.none{e->e.type==Enrollment.FACE && e.name==result[it].name} }.take(profile.maxObjectCandidates)
             for(i in candidates) {
                 val box=result[i]
                 val known=Matching.find(vector(frame,box),objects,Enrollment.OBJECT,.79f,.04f)?:continue
@@ -136,7 +128,7 @@ class PersonalRecognizer(private val context:Context):AutoCloseable {
             }
             // Unknown objects need not belong to COCO. Try centered regions even
             // when another object or an enrolled face is present.
-            val windows=listOf(center,Finding("",null,.24f,.24f,.76f,.76f),Finding("",null,0f,0f,1f,1f))
+            val windows=listOf(center,Finding("",null,.24f,.24f,.76f,.76f),Finding("",null,0f,0f,1f,1f)).take(profile.maxWindows)
             val best=windows.mapNotNull { window ->
                 // Avoid treating an overlapping known face as an enrolled object.
                 if(result.any{ r-> (r.name=="İnsan" || entries.any{it.type==Enrollment.FACE && it.name==r.name}) && overlap(r,window)>.45f }) null

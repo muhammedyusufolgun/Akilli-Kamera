@@ -23,27 +23,57 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Test ve APK
-        run: gradle --no-daemon testDebugUnitTest assembleDebug
-      - name: APK doğrula
+      - name: ARM64 yayın APK ve birim testleri
+        run: gradle --no-daemon -ParmOnly=true testReleaseUnitTest assembleRelease
+      - name: APK doğrula ve gerekirse kalıcı anahtarla imzala
+        env:
+          SMARTCAM_KEYSTORE_B64: ${{ secrets.SMARTCAM_KEYSTORE_B64 }}
+          SMARTCAM_KEYSTORE_PASSWORD: ${{ secrets.SMARTCAM_KEYSTORE_PASSWORD }}
         run: |
-          mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/Akilli-Kamera.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/Akilli-Kamera.apk
-          unzip -l dist/Akilli-Kamera.apk | grep 'assets/efficientdet_lite0.tflite'
-          unzip -l dist/Akilli-Kamera.apk | grep 'assets/efficientdet_nms.tflite'
-          unzip -l dist/Akilli-Kamera.apk | grep 'assets/coco_labels.txt'
-          unzip -l dist/Akilli-Kamera.apk | grep 'assets/mobilenet_v3_small.tflite'
-          unzip -l dist/Akilli-Kamera.apk | grep 'assets/efficientnet_lite0.tflite'
-          unzip -l dist/Akilli-Kamera.apk | grep 'assets/yunet.onnx'
-          unzip -l dist/Akilli-Kamera.apk | grep 'assets/sface.onnx'
-          unzip -l dist/Akilli-Kamera.apk | grep 'lib/arm64-v8a/libmediapipe_tasks_vision_jni.so'
-          unzip -l dist/Akilli-Kamera.apk | grep 'lib/arm64-v8a/libopencv_java4.so'
-          sha256sum dist/Akilli-Kamera.apk > dist/SHA256.txt
+          set -euo pipefail
+          mkdir -p dist signing-tools
+          SDK="$ANDROID_HOME/build-tools/35.0.0"
+          APK=app/build/outputs/apk/release/app-release-unsigned.apk
+          cp "$SDK/lib/apksigner.jar" signing-tools/apksigner.jar
+          "$SDK/zipalign" -f -P 16 4 "$APK" dist/aligned.apk
+          APK=dist/aligned.apk
+          "$SDK/zipalign" -c -P 16 4 "$APK"
+          "$SDK/aapt" dump permissions "$APK" | tee dist/PERMISSIONS.txt
+          if grep -Eq 'android.permission.(INTERNET|ACCESS_NETWORK_STATE)' dist/PERMISSIONS.txt; then echo "Yasak ağ izni"; exit 1; fi
+          "$SDK/aapt" dump badging "$APK" | grep -E 'package:|native-code:|sdkVersion:|targetSdkVersion:' > dist/APK-INFO.txt
+          unzip -l "$APK" | grep 'assets/efficientdet_lite0.tflite'
+          unzip -l "$APK" | grep 'assets/efficientdet_nms.tflite'
+          unzip -l "$APK" | grep 'assets/coco_labels.txt'
+          unzip -l "$APK" | grep 'assets/mobilenet_v3_small.tflite'
+          unzip -l "$APK" | grep 'assets/efficientnet_lite0.tflite'
+          unzip -l "$APK" | grep 'assets/yunet.onnx'
+          unzip -l "$APK" | grep 'assets/sface.onnx'
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libmediapipe_tasks_vision_jni.so'
+          unzip -l "$APK" | grep 'lib/arm64-v8a/libopencv_java4.so'
+          if unzip -l "$APK" | grep -q 'lib/x86'; then echo "ARM64 paketine x86 eklendi"; exit 1; fi
+          if [ -n "$SMARTCAM_KEYSTORE_B64" ] && [ -n "$SMARTCAM_KEYSTORE_PASSWORD" ]; then
+            umask 077
+            KEY="$RUNNER_TEMP/smartcam.p12"
+            trap 'rm -f "$KEY"' EXIT
+            printf '%s' "$SMARTCAM_KEYSTORE_B64" | base64 -d > "$KEY"
+            "$SDK/apksigner" sign --ks "$KEY" --ks-key-alias smartcam --ks-pass env:SMARTCAM_KEYSTORE_PASSWORD --key-pass env:SMARTCAM_KEYSTORE_PASSWORD --out dist/Akilli-Kamera.apk "$APK"
+            "$SDK/apksigner" verify --verbose --print-certs dist/Akilli-Kamera.apk | tee dist/SIGNING.txt
+          else
+            # Never generate changing debug signatures for a production release.
+            cp "$APK" dist/Akilli-Kamera-unsigned.apk
+            echo 'Kalıcı imza gerekli (GitHub Secrets veya güvenli yerel imzalama).' > dist/SIGNING.txt
+          fi
+          rm dist/aligned.apk
+          sha256sum dist/*.apk > dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Akilli-Kamera
           path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Signing-tools
+          path: signing-tools/apksigner.jar
           if-no-files-found: error
   emulator-test:
     runs-on: ubuntu-latest

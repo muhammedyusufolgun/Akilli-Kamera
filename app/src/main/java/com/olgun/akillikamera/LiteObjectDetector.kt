@@ -14,13 +14,7 @@ import kotlin.math.*
  */
 class LiteObjectDetector(context:Context):AutoCloseable {
     private val asset="efficientdet_nms.tflite"
-    private val file=File(context.cacheDir,asset).also{dest->
-        if(!dest.exists()){
-            val tmp=File(context.cacheDir,asset+".tmp")
-            context.assets.open(asset).use{input->tmp.outputStream().use{input.copyTo(it)}}
-            check(tmp.renameTo(dest))
-        }
-    }
+    private val file=VerifiedAssets.copy(context,asset,File(context.cacheDir,asset))
     // TFLite embeds a ZIP after its FlatBuffer; Android ZipFile rejects a prefixed archive.
     // Exact labels from the distributed model are bundled as a separate plain asset.
     private val labels=context.assets.open("coco_labels.txt").bufferedReader().use{it.readLines()}

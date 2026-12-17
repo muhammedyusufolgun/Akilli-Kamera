@@ -48,3 +48,12 @@ Yedeklerde özellik vektörleri kompakt ikili kodlamayla saklanır; eski v1.2 ve
 - Fotoğraf galeriden tek kare analizi içindir; kendi düğmesi seçili olur. Dondur sadece canlı kamerayı durdurur, tekrar dokunma canlı kamerayı açar. Fotoğraftayken Dondur devre dışıdır.
 - Sıfırla geçiş sayaç ve takiplerini sıfırlar; anlık nesne sonuçlarını, geçmişi ve Tanıt kayıtlarını silmez.
 - Her yeni geçmiş kaydında cihazın yerel tarih-saati `dd.MM.yyyy HH:mm` biçiminde saklanır. Eski tarih içermeyen kayıtlar korunur, zamanları bilinmiyor olarak gösterilir. Geçmiş ve PDF iki sütunlu; XLSX gerçek tarih-saat hücreleri, birleştirilmiş siyah başlık ve Nesne/Kişi / Zaman sütunları içerir.
+
+### v1.5
+- ARM64 yayın APK; ağ izinleri derleme aşamasında denetlenir. Model SHA-256 bütünlük kontrolü sabittir.
+- Ekonomi, Dengeli ve Yüksek hassasiyet modları; model hataları görünür.
+- Tanıt kasası Android Keystore ile AES-GCM, cihaz dışı taşıma parola korumalı .smartcam yedeği.
+- Geçmiş araması, tarih aralığı, sıralama, XLSX içe aktarma; ayrı adet/geçiş raporları XLSX/PDF.
+- Yayın için tek, kalıcı PKCS12 anahtarı kullanılır. GitHub Actions gizli değişkenleri SMARTCAM_KEYSTORE_B64 ve SMARTCAM_KEYSTORE_PASSWORD yapılandırılabilir. Bunlar yoksa CI yalnızca imzasız APK üretir; ayrı olarak aynı özel yayın anahtarıyla imzalanmalıdır. Anahtarı depoya eklemeyin.
+- Önceki debug imzalı sürümden geçerken Tanıt ve geçmiş yedeğini dışarı aktarın; farklı imza nedeniyle kaldırıp yeniden kurmak gerekebilir.
+- İstatistikler kayıt açıkken ölçülen en yüksek eşzamanlı adet ve birikimli çizgi geçişleridir; tüm benzersiz nesnelerin kesin sayısı değildir.

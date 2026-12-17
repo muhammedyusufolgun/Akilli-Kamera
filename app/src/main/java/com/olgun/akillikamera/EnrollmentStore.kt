@@ -6,6 +6,12 @@ import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import java.security.SecureRandom
+import java.security.KeyStore
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
@@ -37,16 +43,61 @@ object Matching {
 /** Private local templates. Only normalized feature vectors and user-supplied labels are kept, not photos. */
 class EnrollmentStore(context: Context) {
     companion object { const val MAX_RECORDS=250; const val MAX_SAMPLES=5; const val MAX_BACKUP=24*1024*1024; private const val SCHEMA=1 }
-    private val file=File(context.filesDir,"enrollments.json")
-    @Volatile private var entries:List<Enrollment> = try { if(file.exists()) decode(file.readText()) else emptyList() } catch(e:Exception){ emptyList() }
+    private val legacy=File(context.filesDir,"enrollments.json")
+    private val file=AtomicFile(File(context.filesDir,"enrollments.enc"))
+    private val diskMagic="SCLOCAL1".toByteArray(Charsets.US_ASCII)
+    private val alias="smartcam-enrollment-aes-v1"
+    @Volatile var loadError:String?=null
+        private set
+    @Volatile private var entries:List<Enrollment> = emptyList()
+    init {
+        try{
+            if(file.baseFile.exists() || File(file.baseFile.path+".bak").exists()){
+                entries=decode(decryptLocal(file.readFully()).toString(Charsets.UTF_8))
+                if(legacy.exists())legacy.delete()
+            }else if(legacy.exists()){
+                val list=decode(legacy.readText())
+                writeLocal(encode(list))
+                entries=list
+                // Delete plaintext only after the new authenticated file was written.
+                legacy.delete()
+            }
+        }catch(e:Exception){
+            loadError="Tanıt kasası açılamadı. Şifreli yedeğinizi kullanarak geri yükleyebilirsiniz."
+            android.util.Log.e("AkilliKamera","Yerel Tanıt kasası",e)
+        }
+    }
+    private fun localKey(create:Boolean):SecretKey {
+        val store=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+        (store.getKey(alias,null) as? SecretKey)?.let{return it}
+        check(create){"Tanıt kasasının anahtarı bulunamadı"}
+        val generator=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).setRandomizedEncryptionRequired(true).build())
+        return generator.generateKey()
+    }
+    private fun decryptLocal(data:ByteArray):ByteArray {
+        require(data.size in 36..MAX_BACKUP && data.copyOfRange(0,8).contentEquals(diskMagic))
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,localKey(false),GCMParameterSpec(128,data.copyOfRange(8,20)))
+        cipher.updateAAD(diskMagic);return cipher.doFinal(data.copyOfRange(20,data.size))
+    }
+    private fun writeLocal(encoded:String){
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding").apply{init(Cipher.ENCRYPT_MODE,localKey(true));updateAAD(diskMagic)}
+        val bytes=diskMagic+cipher.iv+cipher.doFinal(encoded.toByteArray(Charsets.UTF_8))
+        val output=file.startWrite()
+        try{output.write(bytes);file.finishWrite(output)}catch(e:Exception){file.failWrite(output);throw e}
+    }
     fun all():List<Enrollment> = entries
-    @Synchronized fun save(list:List<Enrollment>) {
+    @Synchronized fun save(list:List<Enrollment>,restoreAfterFailure:Boolean=false) {
+        check(loadError==null || restoreAfterFailure){loadError.orEmpty()}
         require(list.size<=MAX_RECORDS){"En fazla $MAX_RECORDS tanıt kaydı oluşturabilirsiniz."}
         val encoded=encode(list)
         require(encoded.toByteArray(Charsets.UTF_8).size<MAX_BACKUP-64){"Tanıt yedek boyutu sınırına ulaşıldı"}
-        val tmp=File(file.parentFile,file.name+".tmp");tmp.writeText(encoded)
-        check(tmp.renameTo(file)) { "Kayıt dosyası değiştirilemedi" }
-        entries=list
+        writeLocal(encoded)
+        if(legacy.exists())legacy.delete()
+        entries=list;loadError=null
     }
     fun encode(list:List<Enrollment> = entries):String {
         val a=JSONArray()

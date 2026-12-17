@@ -16,6 +16,16 @@ class CountingTest {
         counter.update(listOf(car(.4f)),1000,.5f)
         assertEquals(Passage(1,1),counter.snapshot()["Araba"])
     }
+    @Test fun lineJitterAndBriefOcclusion(){
+        val counter=CrossingCounter()
+        counter.update(listOf(car(.30f)),0,.5f)
+        repeat(8){counter.update(listOf(car(if(it%2==0).48f else .52f)),100L+it*100,.5f)}
+        assertTrue(counter.snapshot().isEmpty())
+        counter.update(emptyList(),950,.5f)
+        counter.update(listOf(car(.62f)),1100,.5f)
+        repeat(5){counter.update(listOf(car(.63f)),1200L+it*150,.5f)}
+        assertEquals(Passage(1,0),counter.snapshot()["Araba"])
+    }
     @Test fun countsSeparatePieces() {
         val p = IntArray(100*100) { -1 }
         for (i in 0 until 27) {

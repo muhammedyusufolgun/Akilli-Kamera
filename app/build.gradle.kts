@@ -1,4 +1,5 @@
 import java.net.URI
+import java.security.MessageDigest
 
 plugins {
     id("com.android.application")
@@ -11,9 +12,9 @@ android {
         applicationId = "com.olgun.akillikamera"
         minSdk = 28
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.4"
-        ndk { abiFilters += listOf("arm64-v8a","x86_64") }
+        versionCode = 7
+        versionName = "1.5"
+        ndk { abiFilters += if (providers.gradleProperty("armOnly").orNull=="true") listOf("arm64-v8a") else listOf("arm64-v8a","x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     compileOptions {
@@ -36,7 +37,18 @@ val prepareModel by tasks.registering {
         "yunet_LICENSE.txt" to "https://raw.githubusercontent.com/opencv/opencv_zoo/main/models/face_detection_yunet/LICENSE",
         "sface_LICENSE.txt" to "https://raw.githubusercontent.com/opencv/opencv_zoo/main/models/face_recognition_sface/LICENSE"
     )
+    val hashes = mapOf(
+        "efficientdet_lite0.tflite" to "0720bf247bd76e6594ea28fa9c6f7c5242be774818997dbbeffc4da460c723bb",
+        "efficientdet_nms.tflite" to "2e04c53bfeac0ac2a30c057c7e2a777594ce39baaac35a92f74fb1e8c4fc4e0b",
+        "efficientnet_lite0.tflite" to "6c7ab0a6e5dcbf38a8c33b960996a55a3b4300b36a018c4545801de3a3c8bde0",
+        "mobilenet_v3_small.tflite" to "bbbb4c51a55a53905af1daec995ca1aae355046f8839bb8c9f5ce9271394bc40",
+        "sface.onnx" to "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+        "sface_LICENSE.txt" to "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "yunet.onnx" to "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        "yunet_LICENSE.txt" to "c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958"
+    )
     inputs.property("modelUrls",models)
+    inputs.property("modelHashes",hashes)
     outputs.dir(folder)
     doLast {
         val dir=folder.get().asFile;dir.mkdirs()
@@ -48,6 +60,13 @@ val prepareModel by tasks.registering {
             check(temp.length() > if(name.endsWith(".onnx")) 10000 else if(name.endsWith(".tflite")) 1000000 else 100) {"Model veya lisans geçersiz: $name"}
             if(name.endsWith(".tflite")) check(temp.inputStream().use { it.readNBytes(8).copyOfRange(4,8).decodeToString() }=="TFL3")
             if(name.endsWith(".onnx")) check(!temp.inputStream().use { it.readNBytes(20).decodeToString() }.startsWith("version https://"))
+            val digest=MessageDigest.getInstance("SHA-256")
+            temp.inputStream().use { input ->
+                val buffer=ByteArray(65536)
+                while(true){val n=input.read(buffer);if(n<0)break;digest.update(buffer,0,n)}
+            }
+            val actual=digest.digest().joinToString(""){"%02x".format(it)}
+            check(actual==hashes.getValue(name)) {"Model SHA-256 uyuşmuyor: $name"}
             check(temp.renameTo(file)) {"Dosya taşınamadı: $name"}
         }
     }

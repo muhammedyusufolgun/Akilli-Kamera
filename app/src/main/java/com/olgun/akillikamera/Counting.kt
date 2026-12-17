@@ -27,39 +27,60 @@ fun mergeDetections(items:List<Finding>):List<Finding> {
     return result
 }
 data class Passage(val forward: Int = 0, val backward: Int = 0)
+/** Predicted-centroid association with bounding-box overlap, global one-to-one
+ * assignment, label continuity and a dead zone around the counting line. */
 class CrossingCounter {
-    private data class Track(var finding: Finding, var last: Long, var side: Int)
-    private val tracks = mutableListOf<Track>()
-    private val totals = linkedMapOf<String, Passage>()
-    private fun side(x: Float, line: Float) = when {
-        x < line - .035f -> -1
-        x > line + .035f -> 1
-        else -> 0
-    }
-    fun reset() { tracks.clear(); totals.clear() }
-    fun discardTracks() { tracks.clear() }
-    fun snapshot() = totals.toMap()
-    fun update(findings: List<Finding>, timeMs: Long, line: Float): Map<String, Passage> {
-        tracks.removeAll { timeMs - it.last > 1100 || timeMs < it.last }
-        val used = mutableSetOf<Int>()
-        // Greedy nearest-centroid assignment, class-constrained and one-to-one.
-        for (f in findings.sortedByDescending { it.confidence ?: 1f }) {
-            val candidate = tracks.indices.filter { it !in used && tracks[it].finding.name == f.name }
-                .map { i -> i to hypot(f.x-tracks[i].finding.x, f.y-tracks[i].finding.y) }
-                .filter { it.second < .25f }.minByOrNull { it.second }?.first
-            val s = side(f.x, line)
-            if (candidate == null) {
-                used.add(tracks.size); tracks.add(Track(f,timeMs,s)); continue
+    private data class Track(var finding:Finding,var last:Long,var stableSide:Int,
+        var vx:Float=0f,var vy:Float=0f,var hits:Int=1,var pendingSide:Int=0,var pendingHits:Int=0)
+    private data class Candidate(val track:Int,val detection:Int,val cost:Float)
+    private val tracks=mutableListOf<Track>()
+    private val totals=linkedMapOf<String,Passage>()
+    private fun side(x:Float,line:Float)=when{ x<line-.045f->-1;x>line+.045f->1;else->0 }
+    fun reset(){tracks.clear();totals.clear()}
+    fun discardTracks(){tracks.clear()}
+    fun snapshot()=totals.toMap()
+    fun update(findings:List<Finding>,timeMs:Long,line:Float):Map<String,Passage>{
+        tracks.removeAll{timeMs-it.last>2400 || timeMs<it.last}
+        val candidates=mutableListOf<Candidate>()
+        for((i,tr) in tracks.withIndex()){
+            val dt=(timeMs-tr.last).coerceIn(1,1600).toFloat()
+            val dx=(tr.vx*dt).coerceIn(-.35f,.35f);val dy=(tr.vy*dt).coerceIn(-.35f,.35f)
+            val predicted=tr.finding.copy(l=tr.finding.l+dx,r=tr.finding.r+dx,t=tr.finding.t+dy,b=tr.finding.b+dy)
+            for((j,f) in findings.withIndex()){
+                val d=hypot(f.x-predicted.x,f.y-predicted.y)
+                val iou=overlap(predicted,f)
+                val same=tr.finding.name==f.name
+                val allowed=if(same)d<.31f || iou>.1f else d<.07f && iou>.55f
+                if(allowed)candidates.add(Candidate(i,j,d*.75f+(1f-iou)*.20f+(if(same)0f else .25f)))
             }
-            used.add(candidate)
-            val tr = tracks[candidate]
-            if (s != 0 && tr.side != 0 && s != tr.side) {
-                val p = totals[f.name] ?: Passage()
-                totals[f.name] = if (s == 1) p.copy(forward=p.forward+1) else p.copy(backward=p.backward+1)
-            }
-            if (s != 0) tr.side = s
-            tr.finding = f; tr.last = timeMs
         }
+        val usedTracks=mutableSetOf<Int>();val usedDetections=mutableSetOf<Int>()
+        for(c in candidates.sortedBy{it.cost}){
+            if(c.track in usedTracks || c.detection in usedDetections)continue
+            usedTracks.add(c.track);usedDetections.add(c.detection)
+            val tr=tracks[c.track];val f=findings[c.detection]
+            val dt=(timeMs-tr.last).coerceAtLeast(1).toFloat()
+            val nx=(f.x-tr.finding.x)/dt;val ny=(f.y-tr.finding.y)/dt
+            tr.vx=(tr.vx*.45f+nx*.55f).coerceIn(-.0015f,.0015f)
+            tr.vy=(tr.vy*.45f+ny*.55f).coerceIn(-.0015f,.0015f)
+            tr.hits++
+            val current=side(f.x,line)
+            if(current!=0 && tr.stableSide==0){tr.stableSide=current}
+            else if(current!=0 && current!=tr.stableSide){
+                if(tr.pendingSide==current)tr.pendingHits++ else {tr.pendingSide=current;tr.pendingHits=1}
+                // Strong displacement outside the dead zone or two corroborating frames.
+                val strong=abs(f.x-line)>=.095f && tr.hits>=3
+                if(tr.pendingHits>=2 || strong){
+                    val name=if(tr.finding.name=="İnsan" && f.name!="İnsan")f.name else tr.finding.name
+                    val old=totals[name]?:Passage()
+                    totals[name]=if(current==1)old.copy(forward=old.forward+1)else old.copy(backward=old.backward+1)
+                    tr.stableSide=current;tr.pendingHits=0;tr.pendingSide=0
+                }
+            }else if(current==tr.stableSide){tr.pendingHits=0;tr.pendingSide=0}
+            val stableName=if(tr.finding.name!="İnsan" && f.name=="İnsan")tr.finding.name else f.name
+            tr.finding=f.copy(name=stableName);tr.last=timeMs
+        }
+        findings.forEachIndexed{j,f->if(j !in usedDetections)tracks.add(Track(f,timeMs,side(f.x,line)))}
         return snapshot()
     }
 }

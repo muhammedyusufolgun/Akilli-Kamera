@@ -45,15 +45,17 @@ class FrameDetector private constructor(private val context:Context) : AutoClose
         }catch(e:Exception){mediaUnavailable=true;Log.w("AkilliKamera","MediaPipe nesne motoru",e);return emptyList()}
          catch(e:LinkageError){mediaUnavailable=true;Log.w("AkilliKamera","MediaPipe kütüphanesi",e);return emptyList()}
     }
-    fun find(frame:Bitmap,threshold:Float):List<Finding> {
+    val available get()=!(liteUnavailable && mediaUnavailable)
+    fun find(frame:Bitmap,threshold:Float,secondary:Boolean=true):List<Finding> {
         require(!frame.isRecycled)
         val primary=liteFind(frame,threshold)
-        if(primary.any{it.name!="İnsan"})return primary
+        if(primary.any{it.name!="İnsan"} || (!secondary && !liteUnavailable))return primary
         val other=mediaFind(frame,threshold)
         return mergeDetections(primary+other)
     }
-    fun findEnhanced(frame:Bitmap,threshold:Float):List<Finding> {
-        val full=find(frame,threshold)
+    fun findEnhanced(frame:Bitmap,threshold:Float,enhanced:Boolean=true):List<Finding> {
+        val full=find(frame,threshold,enhanced)
+        if(!enhanced)return full
         // An empty scene or a visible person must not prevent a smaller centered
         // object from being detected. Re-run on a magnified center region.
         if(full.any{it.name!="İnsan"})return full

@@ -192,6 +192,67 @@ class StartupAndInferenceTest {
         blank.recycle()
     }
 
+    @Test fun offlineManifestAndProfiles(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val perms=ctx.packageManager.getPackageInfo(ctx.packageName,android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty()
+        assertFalse(perms.contains("android.permission.INTERNET"))
+        assertFalse(perms.contains("android.permission.ACCESS_NETWORK_STATE"))
+        assertEquals(PerformanceProfile.BALANCED,PerformanceProfile.from(null))
+        assertTrue(PerformanceProfile.ECONOMY.intervalMs>PerformanceProfile.HIGH.intervalMs)
+    }
+
+    @Test fun historyImportFilterAndStatistics(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val history=NameHistory(ctx);history.clear()
+        val old=HistoryEntry("Kalem",null)
+        val first=HistoryEntry("İnsan","12.12.2026 11:55")
+        val last=HistoryEntry("Kedi","13.12.2026 12:30")
+        val rows=listOf(old,first,last,first)
+        val out=java.io.ByteArrayOutputStream();ReportWriter.xlsx(out,rows)
+        val imported=HistoryImport.read(java.io.ByteArrayInputStream(out.toByteArray()))
+        assertEquals(rows,imported)
+        assertEquals(4,history.importRows(imported));assertEquals(0,history.importRows(imported))
+        assertEquals(listOf(last,first,first,old),HistoryFilter().apply(history.entries()))
+        assertEquals(listOf(first,first),HistoryFilter(query="insan",from=java.time.LocalDate.of(2026,12,12),to=java.time.LocalDate.of(2026,12,12)).apply(history.entries()))
+        val stat=StatisticsStore(ctx);stat.clear();stat.start(emptyMap())
+        val finding=Finding("Kedi",.9f,.1f,.1f,.2f,.2f)
+        stat.observe(listOf(finding,finding),mapOf("Kedi" to Passage(1,0)))
+        stat.observe(listOf(finding),mapOf("Kedi" to Passage(1,0)))
+        stat.observe(listOf(finding),mapOf("Kedi" to Passage(1,1)));stat.flush()
+        val stats=StatisticsStore(ctx).list()
+        assertEquals(listOf(Statistic("Kedi",2,1,1)),stats)
+        val report=java.io.ByteArrayOutputStream();ReportWriter.statisticsXlsx(report,stats)
+        try{HistoryImport.read(java.io.ByteArrayInputStream(report.toByteArray()));fail("Statistics not history")}catch(_:IllegalArgumentException){}
+        val pdf=java.io.ByteArrayOutputStream();ReportWriter.statisticsPdf(pdf,stats)
+        assertTrue(pdf.toByteArray().copyOfRange(0,4).contentEquals("%PDF".toByteArray()))
+        stat.clear();history.clear()
+    }
+
+    @Test fun localEnrollmentMigrationAndIntegrity(){
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val file=java.io.File(ctx.filesDir,"enrollments.enc")
+        val legacy=java.io.File(ctx.filesDir,"enrollments.json")
+        val record=Enrollment(name="Gizli örnek test",type=Enrollment.OBJECT,samples=listOf(FloatArray(128){if(it==0)1f else 0f}))
+        val encoded=EnrollmentStore(ctx).encode(listOf(record))
+        try{
+            android.util.AtomicFile(file).delete();legacy.writeText(encoded)
+            val migrated=EnrollmentStore(ctx)
+            assertNull(migrated.loadError);assertEquals(record.name,migrated.all().single().name)
+            assertFalse(legacy.exists());assertTrue(file.exists())
+            assertFalse(file.readBytes().toString(Charsets.UTF_8).contains(record.name))
+            assertEquals(record.name,EnrollmentStore(ctx).all().single().name)
+            val corrupted=file.readBytes();corrupted[corrupted.lastIndex]=(corrupted.last().toInt() xor 1).toByte();file.writeBytes(corrupted)
+            val broken=EnrollmentStore(ctx);assertNotNull(broken.loadError)
+            try{broken.save(emptyList());fail("Corrupt data must not be overwritten")}catch(_:IllegalStateException){}
+            assertArrayEquals(corrupted,file.readBytes())
+            broken.save(listOf(record),true);assertEquals(record.name,EnrollmentStore(ctx).all().single().name)
+            val cached=java.io.File(ctx.cacheDir,"integrity-test.onnx")
+            cached.writeText("invalid")
+            assertTrue(VerifiedAssets.copy(ctx,"yunet.onnx",cached).length()>10000)
+            cached.delete()
+        }finally{android.util.AtomicFile(file).delete();legacy.delete()}
+    }
+
     @Test fun recordMediaPipeBitmapOwnership() {
         val disposable = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
         BitmapImageBuilder(disposable).build().close()

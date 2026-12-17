@@ -2,6 +2,11 @@ package com.olgun.akillikamera
 
 import android.Manifest
 import android.app.AlertDialog
+import android.app.DatePickerDialog
+import android.text.Editable
+import android.text.TextWatcher
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import android.content.*
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -50,6 +55,13 @@ class MainActivity : ComponentActivity() {
     private var expanded=false
     private var historyAdapter: HistoryAdapter?=null
     private var historyDialog: AlertDialog?=null
+    private var historyFilter=HistoryFilter()
+    private var historyCount:TextView?=null
+    private lateinit var statistics:StatisticsStore
+    @Volatile private var profile=PerformanceProfile.BALANCED
+    private var screenKept=false
+    private var statisticsWarning=false
+    private var pendingStatistics:List<Statistic>?=null
     private var speech: TextToSpeech? = null
     private var initializingSpeech = false
     private var speechReady = false
@@ -85,7 +97,7 @@ class MainActivity : ComponentActivity() {
         private var lastSpoken = ""
     private var lastSpeakTime = 0L
     private var readingEnabled = false
-    private var foreground = false
+    @Volatile private var foreground = false
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if(awaitingCapturePermission) {
             awaitingCapturePermission=false
@@ -103,10 +115,10 @@ class MainActivity : ComponentActivity() {
         if(bitmap!=null) confirmEnrollment(bitmap)
     }
     private val xlsxPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { uri ->
-        uri?.let{writeReport(it,false,pendingExport.toList())}
+        uri?.let{writeReport(it,false,pendingExport.toList(),pendingStatistics?.toList())}
     }
     private val pdfPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
-        uri?.let{writeReport(it,true,pendingExport.toList())}
+        uri?.let{writeReport(it,true,pendingExport.toList(),pendingStatistics?.toList())}
     }
     private val backupPicker = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val content=pendingBackup;pendingBackup=null
@@ -116,13 +128,15 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val restorePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> uri?.let{importEnrollments(it)} }
+    private val importHistoryPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->uri?.let{importHistory(it)}}
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = bg; window.navigationBarColor = bg
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         history=NameHistory(this)
         enrollments=EnrollmentStore(this)
+        statistics=StatisticsStore(this)
+        profile=PerformanceProfile.from(getPreferences(MODE_PRIVATE).getString("performance",null))
         buildUi()
         status.text = "Hazır • Kamera veya fotoğraf açın"
     }
@@ -153,6 +167,12 @@ class MainActivity : ComponentActivity() {
         button.setTextColor(if(enabled) 0xff075985.toInt() else blue)
     }
     private fun updateButtons() {
+        val keep=foreground && live && profile!=PerformanceProfile.ECONOMY
+        if(keep!=screenKept){
+            screenKept=keep
+            if(keep)window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         if(::modeButtons.isInitialized) {
             listOf(modes.recognize,modes.small,modes.crossing).forEachIndexed { i,active -> selected(modeButtons[i],active) }
         }
@@ -176,7 +196,7 @@ class MainActivity : ComponentActivity() {
         modes=modes.toggle(index)
         generation++
         val snapshot=modes
-        if(index==2) { passages=emptyMap(); worker.execute{counter.reset()} }
+        if(index==2) { passages=emptyMap();statistics.resetBaseline();worker.execute{counter.reset()} }
         else worker.execute{counter.discardTracks()}
         findings=emptyList()
         surface.setFrame(lastFrame,emptyList(),snapshot.crossing,line)
@@ -270,11 +290,14 @@ class MainActivity : ComponentActivity() {
         if(!preserveSession && live) return
         val continuing=preserveSession && live
         stopSource()
-        if(!continuing) beginRecording(emptyList())
+        if(!continuing){
+            passages=emptyMap();statistics.resetBaseline();worker.execute{counter.reset()}
+            beginRecording(emptyList())
+        }
         val token=sourceRequest
         imageSource=ImageSource.CAMERA;live=true;lastSpoken="";lastSpeakTime=0;speech?.stop()
         findings=emptyList();lastFrame=null;surface.setFrame(null,emptyList(),modes.crossing,line);refresh();updateButtons()
-        status.text="Kamera açılıyor…"
+        status.text="Kamera açılıyor • ${profile.title}…"
         val future=try { ProcessCameraProvider.getInstance(this) } catch(e: Exception) {
             live=false; reportError(e); return
         } catch(e: LinkageError) { live=false; reportError(e); return }
@@ -285,13 +308,13 @@ class MainActivity : ComponentActivity() {
                 val selector=if(front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                 val a=ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                    .setTargetResolution(android.util.Size(960,720))
+                    .setTargetResolution(android.util.Size(profile.width,profile.height))
                     .setTargetRotation(window.decorView.display?.rotation ?: Surface.ROTATION_0).build()
                 a.setAnalyzer(worker) { proxy ->
                     try {
-                        if(live) {
+                        if(live && foreground) {
                             val now=SystemClock.elapsedRealtime()
-                            if(now-lastAnalyzedTime<180L)return@setAnalyzer
+                            if(now-lastAnalyzedTime<profile.intervalMs)return@setAnalyzer
                             lastAnalyzedTime=now
                             val frameToken=generation
                             val rotation=proxy.imageInfo.rotationDegrees
@@ -304,7 +327,7 @@ class MainActivity : ComponentActivity() {
                     } catch(e: Exception) { reportError(e) } catch(e: LinkageError) { reportError(e) } finally { proxy.close() }
                 }
                 p.unbindAll(); p.bindToLifecycle(this,selector,a); analysis=a
-                status.text="Canlı kamera • Çevrimdışı"
+                status.text="Canlı kamera • ${profile.title} • Çevrimdışı"
             } catch(e: Exception) { live=false; reportError(e) } catch(e: LinkageError) { live=false; reportError(e) }
         },ContextCompat.getMainExecutor(this))
     }
@@ -327,27 +350,30 @@ class MainActivity : ComponentActivity() {
     private fun personalEngine(): PersonalRecognizer = personal ?: PersonalRecognizer(applicationContext).also { personal=it }
     private fun clearDisplay() {
         finishRecording();stopSource();findings=emptyList();passages=emptyMap();lastFrame=null
-        worker.execute{counter.reset()};surface.setFrame(null,emptyList(),modes.crossing,line)
+        statistics.resetBaseline();worker.execute{counter.reset()};surface.setFrame(null,emptyList(),modes.crossing,line)
         lastSpoken="";lastSpeakTime=0;speech?.stop()
         refresh();updateButtons();status.text="Görüntü temizlendi • Kamera veya fotoğraf seçin"
     }
     private fun processFrame(bitmap: Bitmap,token: Int,time: Long,track: Boolean) {
         if(token!=generation || isDestroyed) {bitmap.recycle();return}
         val m=modes
+        val mode=if(track)profile else PerformanceProfile.HIGH
+        val started=SystemClock.elapsedRealtime()
+        var engineError=false
         val detected = if(m.recognize || m.crossing) {
             try {
                 val d=detector ?: createDetector().also{detector=it}
-                d.findEnhanced(bitmap,confidence)
-            } catch(e:Exception){Log.w("AkilliKamera","Nesne algılama",e);emptyList()}
-              catch(e:LinkageError){Log.w("AkilliKamera","Nesne algılama kütüphanesi",e);emptyList()}
+                d.findEnhanced(bitmap,confidence,mode.enhanced).also{if(!d.available)engineError=true}
+            } catch(e:Exception){engineError=true;Log.w("AkilliKamera","Nesne algılama",e);emptyList()}
+              catch(e:LinkageError){engineError=true;Log.w("AkilliKamera","Nesne algılama kütüphanesi",e);emptyList()}
         } else emptyList()
         val recognized=if(m.recognize) {
-            try { personalEngine().match(bitmap,detected,enrollments.all()) }
+            try { personalEngine().match(bitmap,detected,enrollments.all(),mode) }
             catch(e:Exception){Log.w("AkilliKamera","Tanıt analizi",e);detected}
             catch(e:LinkageError){Log.w("AkilliKamera","Tanıt kütüphanesi",e);detected}
         } else detected
         val small=if(m.small) {
-            val scale=min(1f,800f/max(bitmap.width,bitmap.height))
+            val scale=min(1f,(if(mode==PerformanceProfile.ECONOMY)640f else if(mode==PerformanceProfile.HIGH)1000f else 800f)/max(bitmap.width,bitmap.height))
             val reduced=Bitmap.createScaledBitmap(bitmap,max(1,(bitmap.width*scale).roundToInt()),max(1,(bitmap.height*scale).roundToInt()),true)
             try{
                 val pixels=IntArray(reduced.width*reduced.height)
@@ -369,7 +395,13 @@ class MainActivity : ComponentActivity() {
             if(token==generation && !isDestroyed && !bitmap.isRecycled) {
                 lastFrame=bitmap; findings=found; passages=pass
                 surface.setFrame(bitmap,found,m.crossing,line); refresh()
-                if(history.recording) storeNames(found.map{it.name},false)
+                if(history.recording){
+                    storeNames(found.map{it.name},false)
+                    observeStatistics(found,pass)
+                }
+                if(track && live){
+                    status.text=if(engineError)"Nesne motoru kullanılamıyor • ${profile.title}" else "Canlı • ${profile.title} • ${SystemClock.elapsedRealtime()-started} ms"
+                }else if(engineError)status.text="Nesne motoru kullanılamıyor"
                 updateButtons()
                 speakIfEnabled()
             } else if(!bitmap.isRecycled) bitmap.recycle()
@@ -389,13 +421,13 @@ class MainActivity : ComponentActivity() {
     }
     private fun resetCounts() {
         generation++; worker.execute { counter.reset() }
-        passages=emptyMap(); refresh(); surface.setFrame(lastFrame,findings,modes.crossing,line)
+        passages=emptyMap();statistics.resetBaseline();refresh();surface.setFrame(lastFrame,findings,modes.crossing,line)
         toast("Geçiş sayacı sıfırlandı. Nesne sayımı anlıktır; geçmiş ve Tanıt korunur.")
     }
     private fun analyzePhoto(uri: Uri) {
         finishRecording();stopSource()
         findings=emptyList();passages=emptyMap();lastFrame=null;surface.setFrame(null,emptyList(),modes.crossing,line);refresh()
-        worker.execute{counter.reset()}
+        statistics.resetBaseline();worker.execute{counter.reset()}
         imageSource=ImageSource.PHOTO;lastSpoken="";lastSpeakTime=0;speech?.stop()
         beginRecording(emptyList()); val token=generation; status.text="Fotoğraf inceleniyor…";updateButtons()
         worker.execute {
@@ -416,6 +448,13 @@ class MainActivity : ComponentActivity() {
     }
     private fun settings() {
         val box=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(20),dp(8),dp(20),dp(8)) }
+        val profileChoices=PerformanceProfile.entries
+        val profileSelector=Spinner(this).apply{
+            adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,profileChoices.map{it.title})
+            setSelection(profile.ordinal)
+        }
+        box.addView(text("Performans modu",14,ink,true));box.addView(profileSelector)
+        box.addView(text("Ekonomi: düşük çözünürlük ve seyrek analiz. Dengeli: günlük kullanım. Yüksek hassasiyet: hızlı geçiş ve ayrıntılı analiz; daha çok pil tüketebilir.",11,muted))
         val name=EditText(this).apply { setText(label); hint="Örn. Boncuk, Kalem"; setSingleLine(true) }
         box.addView(text("Küçük nesne adı")); box.addView(name)
         fun slider(title: String,initial: Int,max: Int,min: Int=0): SeekBar {
@@ -431,7 +470,11 @@ class MainActivity : ComponentActivity() {
         box.addView(text("Bu değer, küçük nesne sayımında kaç pikselden daha küçük lekelerin/gürültünün sayılmayacağını belirler. Küçük boncuk için azaltın; toz ve gölge yanlış sayılıyorsa artırın.",11,muted))
         AlertDialog.Builder(this).setTitle("Algılama ayarları").setView(box).setPositiveButton("Uygula") { _,_->
             label=name.text.toString().trim().take(40).ifBlank{"Nesne"}; confidence=(c.progress+15)/100f; threshold=t.progress+10; minArea=a.progress+3
-            generation++;worker.execute{counter.discardTracks()};if(!live)reanalyzeStill()
+            val next=profileChoices[profileSelector.selectedItemPosition]
+            val changed=next!=profile;profile=next
+            getPreferences(MODE_PRIVATE).edit().putString("performance",next.name).apply()
+            generation++;worker.execute{counter.discardTracks()};updateButtons()
+            if(live && changed)startCamera(preserveSession=true) else if(!live)reanalyzeStill()
         }.setNegativeButton("Vazgeç",null).show()
     }
     private fun toggleSpeech(){
@@ -505,8 +548,16 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun beginRecording(names:List<String>) {
-        try{history.start(names);refreshHistoryDialog();updateButtons()}
+        try{
+            history.start(names);statistics.start(passages)
+            if(names.isNotEmpty())observeStatistics(findings,passages)
+            refreshHistoryDialog();updateButtons()
+        }
         catch(e:Exception){finishRecording();toast("Kayıt hatası: ${e.message}")}
+    }
+    private fun observeStatistics(found:List<Finding>,pass:Map<String,Passage>){
+        try{statistics.observe(found,pass)}
+        catch(e:Exception){if(!statisticsWarning){statisticsWarning=true;toast("İstatistik kaydı başarısız")};Log.w("AkilliKamera","İstatistik",e)}
     }
     private fun storeNames(names:List<String>,reading:Boolean) {
         try {
@@ -523,6 +574,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun finishRecording(){
         if(::history.isInitialized && history.recording)history.stop()
+        if(::statistics.isInitialized)try{statistics.flush()}catch(e:Exception){Log.w("AkilliKamera","İstatistik kayıt",e)}
         if(::recordButton.isInitialized)updateButtons()
     }
     /** A two-column row that keeps timestamps readable on narrow Android screens. */
@@ -550,28 +602,107 @@ class MainActivity : ComponentActivity() {
             return historyRow(item?.name?:"Henüz kayıt yok.",item?.displayTime?:"")
         }
     }
-    private fun refreshHistoryDialog(){historyAdapter?.update(history.entries())}
+    private fun refreshHistoryDialog(){
+        if(historyAdapter==null)return
+        val all=history.entries();val filtered=historyFilter.apply(all)
+        historyAdapter?.update(filtered)
+        historyCount?.text="${filtered.size} / ${all.size} kayıt"
+    }
+    private fun dateLabel(d:LocalDate?)=d?.format(DateTimeFormatter.ofPattern("dd.MM.uuuu"))?:"Tümü"
+    private fun chooseHistoryDate(start:Boolean,button:Button){
+        val initial=(if(start)historyFilter.from else historyFilter.to)?:LocalDate.now()
+        DatePickerDialog(this,{_,y,m,d->
+            val date=LocalDate.of(y,m+1,d)
+            val next=if(start)historyFilter.copy(from=date)else historyFilter.copy(to=date)
+            if(next.from!=null && next.to!=null && next.from>next.to){toast("Başlangıç bitişten sonra olamaz");return@DatePickerDialog}
+            historyFilter=next;button.text=(if(start)"Başlangıç: "else"Bitiş: ")+dateLabel(date)
+            refreshHistoryDialog()
+        },initial.year,initial.monthValue-1,initial.dayOfMonth).show()
+    }
     private fun showHistory(){
+        historyFilter=HistoryFilter()
+        val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(8),dp(4),dp(8),dp(4))}
+        val search=EditText(this).apply{hint="Nesne veya kişi ara";setSingleLine(true);textSize=14f}
+        box.addView(search)
+        search.addTextChangedListener(object:TextWatcher{
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){historyFilter=historyFilter.copy(query=s?.toString().orEmpty());refreshHistoryDialog()}
+            override fun afterTextChanged(s:Editable?){}
+        })
+        lateinit var from:Button;lateinit var to:Button;lateinit var sort:Spinner
+        val dates=buttons("Başlangıç: Tümü" to {chooseHistoryDate(true,from)},"Bitiş: Tümü" to {chooseHistoryDate(false,to)},
+            "Sıfırla" to {historyFilter=HistoryFilter();search.setText("");from.text="Başlangıç: Tümü";to.text="Bitiş: Tümü";sort.setSelection(0);refreshHistoryDialog()})
+        from=dates.getChildAt(0) as Button;to=dates.getChildAt(1) as Button;box.addView(dates)
+        val sorts=HistorySort.entries
+        sort=Spinner(this).apply{
+            adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,sorts.map{it.title})
+            onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+                override fun onNothingSelected(parent:AdapterView<*>?){}
+                override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){historyFilter=historyFilter.copy(sort=sorts[position]);refreshHistoryDialog()}
+            }
+        }
+        box.addView(sort)
+        historyCount=text("",11,muted).also{box.addView(it)}
         val list=ListView(this)
         list.addHeaderView(historyRow("Nesne/Kişi","Zaman",true),null,false)
-        val adapter=HistoryAdapter(history.entries())
+        val adapter=HistoryAdapter(historyFilter.apply(history.entries()))
         list.adapter=adapter;historyAdapter=adapter
-        val dlg=AlertDialog.Builder(this).setTitle("Geçmiş").setView(list)
-            .setNeutralButton("Temizle"){_,_->AlertDialog.Builder(this).setMessage("Tüm geçmiş silinsin mi?").setPositiveButton("Sil"){_,_->finishRecording();history.clear();toast("Geçmiş silindi")}.setNegativeButton("Vazgeç",null).show()}
+        box.addView(list,LinearLayout.LayoutParams(-1,dp(if(resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE)150 else 260)))
+        val actions=buttons("İçeri aktar" to {historyDialog?.dismiss();importHistoryPicker.launch(arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/octet-stream"))},
+            "Filtreyi aktar" to {val filtered=historyFilter.apply(history.entries());historyDialog?.dismiss();exportHistory(filtered)},
+            "İstatistik" to {historyDialog?.dismiss();showStatistics()})
+        box.addView(actions)
+        val dlg=AlertDialog.Builder(this).setTitle("Geçmiş").setView(box)
+            .setNeutralButton("Temizle"){_,_->AlertDialog.Builder(this).setMessage("Tüm geçmiş ve istatistikler silinsin mi? Tanıt kayıtları korunur.").setPositiveButton("Sil"){_,_->finishRecording();history.clear();statistics.clear();toast("Geçmiş ve istatistikler silindi")}.setNegativeButton("Vazgeç",null).show()}
             .setPositiveButton("Kapat",null).create()
-        historyDialog=dlg;dlg.setOnDismissListener{historyAdapter=null;historyDialog=null};dlg.show()
+        historyDialog=dlg;dlg.setOnDismissListener{historyAdapter=null;historyDialog=null;historyCount=null};dlg.show();refreshHistoryDialog()
     }
-    private fun exportHistory(){
-        val names=history.entries()
-        if(names.isEmpty()){toast("Önce Kaydet ile geçmiş oluşturun");return}
-        pendingExport=names
-        AlertDialog.Builder(this).setTitle("Geçmişi dışarı aktar").setItems(arrayOf("Excel (.xlsx)","PDF (.pdf)")){_,i->
-            if(i==0)xlsxPicker.launch("Akilli-Kamera-Gecmis.xlsx") else pdfPicker.launch("Akilli-Kamera-Gecmis.pdf")
+    private fun importHistory(uri:Uri){
+        worker.execute{
+            try{
+                val incoming=contentResolver.openInputStream(uri)?.use{HistoryImport.read(it)}?:error("Excel dosyası açılamadı")
+                runOnUiThread{
+                    AlertDialog.Builder(this).setTitle("Geçmişi içeri aktar").setMessage("${incoming.size} satır bulundu. Aynı ad ve zamanlı tekrarlar yeniden eklenmeyecek.")
+                        .setPositiveButton("İçeri aktar"){_,_->
+                            try{finishRecording();val added=history.importRows(incoming);toast("$added yeni kayıt eklendi");showHistory()}catch(e:Exception){toast(e.message?:"İçe aktarma başarısız")}
+                        }.setNegativeButton("Vazgeç",null).show()
+                }
+            }catch(e:Exception){runOnUiThread{toast(e.message?:"Excel içe aktarılamadı")}}
+        }
+    }
+    private fun showStatistics(){
+        val rows=statistics.list()
+        val content=if(rows.isEmpty())"Henüz kayıtlı sayım yok."else rows.joinToString("\n\n"){"${it.name}: en yüksek anlık adet ${it.max}  •  →${it.forward} / ←${it.backward}"}
+        val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(12),dp(6),dp(12),dp(6))}
+        box.addView(text("Kayıt açıkken ölçülen en yüksek eşzamanlı adet ve birikimli geçişler. Önceki isim listelerinden adet üretilmez.",12,muted))
+        box.addView(ScrollView(this).apply{addView(text(content,14,ink));layoutParams=LinearLayout.LayoutParams(-1,dp(220))})
+        val dlg=AlertDialog.Builder(this).setTitle("İstatistik").setView(box).setPositiveButton("Kapat",null).create()
+        box.addView(buttons("Excel" to {dlg.dismiss();exportStatistics(false)},"PDF" to {dlg.dismiss();exportStatistics(true)}));dlg.show()
+    }
+    private fun exportStatistics(pdf:Boolean){
+        val rows=statistics.list()
+        if(rows.isEmpty()){toast("Henüz istatistik yok");return}
+        pendingStatistics=rows;pendingExport=emptyList()
+        if(pdf)pdfPicker.launch("Akilli-Kamera-Istatistik.pdf")else xlsxPicker.launch("Akilli-Kamera-Istatistik.xlsx")
+    }
+    private fun exportHistory(filtered:List<HistoryEntry>?=null){
+        val names=filtered?:history.entries()
+        if(names.isEmpty() && statistics.list().isEmpty()){toast("Önce Kaydet ile geçmiş oluşturun");return}
+        val choices=arrayOf("Geçmiş Excel (.xlsx)","Geçmiş PDF (.pdf)","İstatistik Excel (.xlsx)","İstatistik PDF (.pdf)")
+        AlertDialog.Builder(this).setTitle(if(filtered!=null)"Filtrelenmiş geçmişi dışarı aktar"else"Geçmişi dışarı aktar").setItems(choices){_,i->
+            if(i>=2){exportStatistics(i==3);return@setItems}
+            if(names.isEmpty()){toast("Bu filtrede kayıt yok");return@setItems}
+            pendingExport=names;pendingStatistics=null
+            if(i==0)xlsxPicker.launch("Akilli-Kamera-Gecmis.xlsx")else pdfPicker.launch("Akilli-Kamera-Gecmis.pdf")
         }.show()
     }
-    private fun writeReport(uri:Uri,pdf:Boolean,names:List<HistoryEntry>){
+    private fun writeReport(uri:Uri,pdf:Boolean,names:List<HistoryEntry>,stats:List<Statistic>?){
         worker.execute{
-            try{ contentResolver.openOutputStream(uri)?.use{out->if(pdf)ReportWriter.pdf(out,names)else ReportWriter.xlsx(out,names)}?:error("Dosya açılamadı")
+            try{
+                contentResolver.openOutputStream(uri)?.use{out->
+                    if(stats!=null){if(pdf)ReportWriter.statisticsPdf(out,stats)else ReportWriter.statisticsXlsx(out,stats)}
+                    else if(pdf)ReportWriter.pdf(out,names)else ReportWriter.xlsx(out,names)
+                }?:error("Dosya açılamadı")
                 runOnUiThread{toast("Rapor kaydedildi")}
             }catch(e:Exception){runOnUiThread{toast("Rapor oluşturulamadı: ${e.message}")}}
         }
@@ -579,6 +710,7 @@ class MainActivity : ComponentActivity() {
     private fun enrollmentMenu(){
         val box=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(12),dp(8),dp(12),dp(8))}
         val list=enrollments.all()
+        enrollments.loadError?.let{box.addView(text(it,12,0xffb91c1c.toInt(),true))}
         box.addView(text("${list.size}/${EnrollmentStore.MAX_RECORDS} kayıt • Her kayıtta en fazla ${EnrollmentStore.MAX_SAMPLES} örnek",12,muted))
         val description=if(list.isEmpty())"Tanıtılmış kişi veya nesne yok." else list.joinToString("\n"){"${it.name}  •  ${if(it.type==Enrollment.FACE)"Kişi" else "Nesne"} (${it.samples.size} örnek)"}
         val sc=ScrollView(this).apply{addView(text(description,15,ink));layoutParams=LinearLayout.LayoutParams(-1,dp(180))}
@@ -590,6 +722,7 @@ class MainActivity : ComponentActivity() {
         dialog.show()
     }
     private fun chooseType(){
+        if(enrollments.loadError!=null){toast(enrollments.loadError!!);return}
         if(enrollments.all().size>=EnrollmentStore.MAX_RECORDS){toast("Tanıt kayıt sınırına ulaşıldı");return}
         AlertDialog.Builder(this).setTitle("Tanıtılacak tür").setItems(arrayOf("Kişi","Nesne")){_,i->chooseEnrollmentSource(EnrollRequest(if(i==0)Enrollment.FACE else Enrollment.OBJECT))}.show()
     }
@@ -684,10 +817,10 @@ class MainActivity : ComponentActivity() {
             try{
                 val incoming=contentResolver.openInputStream(uri)?.use{enrollments.decrypt(it,pass)}?:error("Dosya açılamadı")
                 runOnUiThread{
-                    AlertDialog.Builder(this).setTitle("Tanıt kayıtlarını içeri aktar").setMessage("${incoming.size} kayıt bulundu. Aynı kimlikli kayıtlar güncellenecek, diğerleri korunacak.")
+                    AlertDialog.Builder(this).setTitle("Tanıt kayıtlarını içeri aktar").setMessage(if(enrollments.loadError!=null)"Tanıt kasası açılamıyor. ${incoming.size} kayıtlı yedek ile kasayı yeniden oluşturmak ister misiniz?"else"${incoming.size} kayıt bulundu. Aynı kimlikli kayıtlar güncellenecek, diğerleri korunacak.")
                         .setPositiveButton("İçeri aktar"){_,_->try{
                             val merged=(enrollments.all()+incoming).associateBy{it.id}.values.toList()
-                            enrollments.save(merged);toast("Tanıt kayıtları içeri aktarıldı");enrollmentMenu()
+                            enrollments.save(merged,restoreAfterFailure=enrollments.loadError!=null);toast("Tanıt kayıtları içeri aktarıldı");enrollmentMenu()
                         }catch(e:Exception){toast(e.message?:"İçeri aktarma başarısız")}}.setNegativeButton("Vazgeç",null).show()
                 }
             }catch(e:Exception){runOnUiThread{toast("Yedek açılamadı: parola veya dosya hatalı")}}
@@ -707,12 +840,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart(){
         super.onStart()
         foreground=true
-        if(::history.isInitialized && live && resumeRecording){history.resume();updateButtons()}
+        if(::history.isInitialized && live && resumeRecording){history.resume();statistics.start(passages)}
+        updateButtons()
         resumeRecording=false
         if(lastFrame!=null)speakIfEnabled()
     }
     override fun onStop() {
         foreground=false
+        updateButtons()
         try{speech?.stop()}catch(e:Exception){Log.w("AkilliKamera","Ses durdurma",e)}
         lastSpoken="";lastSpeakTime=0
         resumeRecording=live && history.recording
