@@ -32,6 +32,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/Akilli-Kamera.apk
           unzip -l dist/Akilli-Kamera.apk | grep 'assets/efficientdet_lite0.tflite'
           unzip -l dist/Akilli-Kamera.apk | grep 'assets/efficientdet_nms.tflite'
+          unzip -l dist/Akilli-Kamera.apk | grep 'assets/coco_labels.txt'
           unzip -l dist/Akilli-Kamera.apk | grep 'assets/mobilenet_v3_small.tflite'
           unzip -l dist/Akilli-Kamera.apk | grep 'assets/efficientnet_lite0.tflite'
           unzip -l dist/Akilli-Kamera.apk | grep 'assets/yunet.onnx'

@@ -7,7 +7,6 @@ import org.tensorflow.lite.DataType
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.io.File
-import java.util.zip.ZipFile
 import kotlin.math.*
 
 /** The packaged EfficientDet model with built-in bounding-box decoding and NMS.
@@ -22,11 +21,10 @@ class LiteObjectDetector(context:Context):AutoCloseable {
             check(tmp.renameTo(dest))
         }
     }
-    private val labels=ZipFile(file).use{zip->
-        val e=zip.entries().toList().first{it.name.endsWith(".txt")}
-        zip.getInputStream(e).bufferedReader().use{it.readLines()}
-    }
-    private val engine=Interpreter(file,Interpreter.Options().setNumThreads(4))
+    // TFLite embeds a ZIP after its FlatBuffer; Android ZipFile rejects a prefixed archive.
+    // Exact labels from the distributed model are bundled as a separate plain asset.
+    private val labels=context.assets.open("coco_labels.txt").bufferedReader().use{it.readLines()}
+    private val engine=Interpreter(file,Interpreter.Options().setNumThreads(4)).also{it.allocateTensors()}
     private val size=engine.getInputTensor(0).shape()[1]
     private val index=(0 until engine.outputTensorCount).associateBy{engine.getOutputTensor(it).name().substringAfterLast(':')}
     private val boxIndex=checkNotNull(index["3"])
